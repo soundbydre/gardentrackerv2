@@ -564,6 +564,35 @@ const fmtTs     = iso => { if(!iso) return "-"; const d=parseDate(iso); if(!d||i
 const fmtShort  = d => { if(!d) return "-"; const p=parseDate(d); if(!p||isNaN(p)) return "-"; return p.toLocaleDateString("en-US",{weekday:"short",month:"short",day:"numeric"}); };
 const fmtMon    = d => { if(!d) return "-"; const p=parseDate(d); if(!p||isNaN(p)) return "-"; return p.toLocaleDateString("en-US",{month:"short",day:"numeric"}); };
 const succDate  = (b,n) => { if(!b||!n) return null; const d=parseDate(b); d.setDate(d.getDate()+Number(n)); return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`; };
+
+// Single source of truth for succession-sowing alerts — used by both the To-Do list
+// and the nav badge, so they can never silently disagree about what's due.
+// Returns one entry per (name, variety, successionDays) group among active crops.
+function computeSuccessionAlerts(crops){
+  const active=(crops||[]).filter(c=>!c.archived);
+  const seen=new Set();
+  const alerts=[];
+  active.forEach(c=>{
+    if(!c.successionDays||!c.seedDate) return;
+    // Interval is part of the key — two crops of the same variety on different
+    // succession schedules are separate alerts, not one that silently wins.
+    const groupKey=`${c.name}::${c.variety}::${Number(c.successionDays)}`;
+    if(seen.has(groupKey)) return;
+    seen.add(groupKey);
+    const sameCrops=active.filter(x=>x.name===c.name&&x.variety===c.variety&&x.successionDays&&Number(x.successionDays)===Number(c.successionDays)&&x.seedDate);
+    // Any planting of this variety (even outside this exact succession schedule) pushes the next-due date forward.
+    const allSameVariety=active.filter(x=>x.name===c.name&&x.variety===c.variety&&x.seedDate);
+    const latestSeedDate=allSameVariety.map(x=>x.seedDate).sort().pop()||c.seedDate;
+    // Template off the MOST RECENT crop in this succession chain (not the original) —
+    // its location/container/label are more likely to reflect current growing practice.
+    const mostRecentCrop=sameCrops.sort((a,b)=>b.seedDate.localeCompare(a.seedDate))[0]||c;
+    const nextSowDate=succDate(latestSeedDate,c.successionDays);
+    const diff=daysUntil(nextSowDate);
+    if(diff===null) return;
+    alerts.push({groupKey,crop:mostRecentCrop,nextSowDate,diff});
+  });
+  return alerts;
+}
 const harvestFmt= (tx,dtm) => { if(!tx||!dtm) return null; const d=parseDate(tx); d.setDate(d.getDate()+Number(dtm)); return d.toLocaleDateString("en-US",{month:"short",day:"numeric",year:"numeric"}); };
 const daysSinceStage = crop => { if(!crop.stageHistory||!crop.stageHistory.length) return null; return daysAgo(crop.stageHistory[crop.stageHistory.length-1].date); };
 
@@ -2073,6 +2102,9 @@ function FeedLogSheet({show,crop,nutrients,onClose,onAddFeed,onUpdateSchedule,on
   const [feedTime,setFeedTime]=useState(()=>{const n=new Date();return`${String(n.getHours()).padStart(2,"0")}:${String(n.getMinutes()).padStart(2,"0")}`;});
   const getFeedDate=()=>{if(feedDate&&feedTime){const d=new Date(`${feedDate}T${feedTime}:00`);return isNaN(d)?ts():d.toISOString();}return ts();};
   const schedules=crop?.feedSchedules||{};
+  // Case-insensitive lookup — matches how nutrient names are actually saved (titleCased),
+  // so the preview hint shows up regardless of how the user is currently typing it.
+  const findSchedule=name=>{if(!name)return null;const key=Object.keys(schedules).find(k=>k.toLowerCase()===name.trim().toLowerCase());return key?schedules[key]:null;};
   const feedLog=crop?.feedLog||[];
   const FEED_UNITS=["tsp","tbsp","cup","fl oz","ml","L","oz","lb","g"];
   const WATER_UNITS=["fl oz","cup","pt","qt","gal","ml","L"];
@@ -2127,7 +2159,7 @@ function FeedLogSheet({show,crop,nutrients,onClose,onAddFeed,onUpdateSchedule,on
         <div style={{position:"relative"}}>
           <div style={{fontSize:"0.72rem",fontWeight:600,color:"rgba(232,245,233,0.45)",marginBottom:6,textTransform:"uppercase",letterSpacing:"0.08em"}}>Nutrient / Fertilizer</div>
           <input value={input} onChange={e=>{setInput(e.target.value);setShowDrop(true);}} onFocus={()=>setShowDrop(true)} placeholder="Type or choose..." style={{...iStyle,width:"100%"}}/>
-          {input&&schedules[input.trim()]&&<div style={{marginTop:5,fontSize:"0.75rem",color:C.green,fontWeight:500}}>Schedule: every {scheduleDays(schedules[input.trim()])}d</div>}
+          {input&&findSchedule(input)&&<div style={{marginTop:5,fontSize:"0.75rem",color:C.green,fontWeight:500}}>Schedule: every {scheduleDays(findSchedule(input))}d</div>}
           {showDrop&&(
             <div style={{position:"absolute",top:"100%",left:0,right:0,background:"#1a2b1c",border:"1.5px solid rgba(255,255,255,0.12)",borderRadius:"12px",boxShadow:"0 8px 28px rgba(0,0,0,0.5)",zIndex:50,maxHeight:240,overflowY:"auto",marginTop:4}}>
             {input.trim()&&!ranked.map(n=>n.toLowerCase()).includes(input.trim().toLowerCase())&&<div onClick={()=>selectN(input.trim())} style={{padding:"14px",cursor:"pointer",fontSize:"0.9rem",color:C.green,fontWeight:600,borderBottom:"1px solid rgba(255,255,255,0.07)",background:"rgba(34,197,94,0.06)"}}>+ Add "{input.trim()}"</div>}
@@ -2679,6 +2711,7 @@ function NewCropCard({crop,onTap,onWater,onFeed,sortMode}) {
         </div>
         {/* Name */}
         <div onClick={onTap} style={{flex:1,minWidth:0,cursor:"pointer"}}>
+          {crop.variety&&<div style={{fontSize:"0.6rem",fontWeight:700,letterSpacing:"0.08em",textTransform:"uppercase",color:"rgba(255,255,255,0.35)",whiteSpace:"nowrap",overflow:"hidden",textOverflow:"ellipsis"}}>{crop.name}</div>}
           <div style={{fontSize:"1rem",fontWeight:600,color:"rgba(232,245,233,0.92)",whiteSpace:"nowrap",overflow:"hidden",textOverflow:"ellipsis",lineHeight:1.2,display:"flex",alignItems:"center",gap:6}}>
             <span style={{whiteSpace:"nowrap",overflow:"hidden",textOverflow:"ellipsis"}}>{crop.variety||crop.name}</span>{crop.label?<span style={{flexShrink:0,fontWeight:700,fontSize:"0.66rem",color:C.green,background:"rgba(34,197,94,0.14)",border:"1px solid rgba(34,197,94,0.3)",padding:"1px 8px",borderRadius:"7px"}}>{crop.label}</span>:null}
           </div>
@@ -2862,13 +2895,13 @@ function FeedAllSheet({show,location,crops,nutrients,onFeedAll,onClose}) {
                 <div style={{fontSize:"1rem",fontWeight:700,color:"white",marginBottom:12}}>Confirm Feeding</div>
                 <div style={{background:"rgba(245,158,11,0.1)",border:"1px solid rgba(245,158,11,0.25)",borderRadius:"12px",padding:"14px",marginBottom:16}}>
                   <div style={{fontSize:"0.82rem",fontWeight:700,color:"#fbbf24",marginBottom:4}}>Apply to {selectedIds.length} crop{selectedIds.length!==1?"s":""} in {location}</div>
-                  <div style={{fontSize:"0.9rem",color:"rgba(232,245,233,0.85)"}}><strong>{input.trim()}</strong>{qty?` · ${qty} ${unit}`:""}{isLiquid&&waterQty?` · 💧 ${waterQty} ${waterUnit}`:""}</div>
+                  <div style={{fontSize:"0.9rem",color:"rgba(232,245,233,0.85)"}}><strong>{titleCase(input.trim())}</strong>{qty?` · ${qty} ${unit}`:""}{isLiquid&&waterQty?` · 💧 ${waterQty} ${waterUnit}`:""}</div>
                   {setSchedule&&Number(scheduleDaysVal)>0&&<div style={{fontSize:"0.78rem",color:C.green,fontWeight:600,marginTop:6}}>🔁 Repeat schedule: every {scheduleDaysVal}d for all {selectedIds.length} crop{selectedIds.length!==1?"s":""}</div>}
                   <div style={{fontSize:"0.78rem",color:"rgba(232,245,233,0.45)",marginTop:6}}>📅 {feedDate} · {feedTime}</div>
                 </div>
                 <div style={{display:"flex",gap:10}}>
                   <button onClick={()=>setConfirming(false)} style={{flex:1,padding:"13px",borderRadius:"12px",border:"1px solid rgba(255,255,255,0.1)",background:"rgba(255,255,255,0.06)",fontSize:"0.9rem",fontWeight:600,color:"rgba(232,245,233,0.55)",cursor:"pointer"}}>Back</button>
-                  <button onClick={()=>{const schedDays=(setSchedule&&Number(scheduleDaysVal)>0)?Number(scheduleDaysVal):null;onFeedAll&&onFeedAll(input.trim(),qty?`${qty} ${unit}`:null,isLiquid&&waterQty?`${waterQty} ${waterUnit}`:null,getFeedDate(),selectedIds,schedDays,{qty,unit,water:waterQty,waterUnit});reset();onClose();}} style={{flex:1,padding:"13px",borderRadius:"12px",border:"none",background:"#f59e0b",fontSize:"0.9rem",fontWeight:700,color:"white",cursor:"pointer"}}>🌿 Feed {selectedIds.length} Crop{selectedIds.length!==1?"s":""}</button>
+                  <button onClick={()=>{const nutrientName=titleCase(input.trim());const schedDays=(setSchedule&&Number(scheduleDaysVal)>0)?Number(scheduleDaysVal):null;onFeedAll&&onFeedAll(nutrientName,qty?`${qty} ${unit}`:null,isLiquid&&waterQty?`${waterQty} ${waterUnit}`:null,getFeedDate(),selectedIds,schedDays,{qty,unit,water:waterQty,waterUnit});reset();onClose();}} style={{flex:1,padding:"13px",borderRadius:"12px",border:"none",background:"#f59e0b",fontSize:"0.9rem",fontWeight:700,color:"white",cursor:"pointer"}}>🌿 Feed {selectedIds.length} Crop{selectedIds.length!==1?"s":""}</button>
                 </div>
               </div>
             </div>
@@ -2974,6 +3007,7 @@ function LocCard({loc,crops,sort,onLocClick,onCropClick,onWaterCrop,onFeedCrop})
               </div>
               {/* Name + stats */}
               <div onClick={()=>onCropClick(c)} style={{flex:1,minWidth:0,cursor:"pointer"}}>
+                {c.variety&&<div style={{fontSize:"0.62rem",fontWeight:700,letterSpacing:"0.08em",textTransform:"uppercase",color:"rgba(255,255,255,0.35)",whiteSpace:"nowrap",overflow:"hidden",textOverflow:"ellipsis"}}>{c.name}</div>}
                 <div style={{fontSize:"0.95rem",fontWeight:600,color:"rgba(232,245,233,0.92)",whiteSpace:"nowrap",overflow:"hidden",textOverflow:"ellipsis",lineHeight:1.2,display:"flex",alignItems:"center",gap:6}}>
                   <span style={{whiteSpace:"nowrap",overflow:"hidden",textOverflow:"ellipsis"}}>{c.variety||c.name}</span>
                   {c.label?<span style={{flexShrink:0,fontWeight:700,fontSize:"0.64rem",color:C.green,background:"rgba(34,197,94,0.14)",border:"1px solid rgba(34,197,94,0.3)",padding:"1px 7px",borderRadius:"6px"}}>{c.label}</span>:null}
@@ -3028,7 +3062,6 @@ function TodoPanel({show,crops,todos,onAddTodo,onEditTodo,onToggleTodo,onDeleteT
   const [showDue,setShowDue]=useState(false);
   const [showDone,setShowDone]=useState(false);
   const confirmDelete=confirmDeleteTodo;const setConfirmDelete=setConfirmDeleteTodo;
-  const [dismissedSucc,setDismissedSucc]=useState([]);
   const [feedSelectMode,setFeedSelectMode]=useState(false);
   const [feedSelected,setFeedSelected]=useState({}); // keyed by task id
   const [bulkFeedAction,setBulkFeedAction]=useState(null); // {type:'feed'|'delete', tasks:[]}
@@ -3037,7 +3070,6 @@ function TodoPanel({show,crops,todos,onAddTodo,onEditTodo,onToggleTodo,onDeleteT
 
   function genFeedTasks(){
     const tasks=[];
-    const seenSuccession=new Set(); // track name+variety to avoid duplicate succession tasks
     (crops||[]).filter(c=>!c.archived).forEach(c=>{
       const s=c.feedSchedules||{};const fl=c.feedLog||[];
       Object.entries(s).forEach(([nutrient,d])=>{
@@ -3055,22 +3087,15 @@ function TodoPanel({show,crops,todos,onAddTodo,onEditTodo,onToggleTodo,onDeleteT
         const sub=da>=intervalDays?`${da-intervalDays}d overdue`:daysLeft<=0?"Due today":`Due in ${daysLeft}d · ${fmtDate(dueDate)}`;
         tasks.push({id:`feed-${c.id}-${nutrient}`,type:"feed",crop:c,nutrient,qty:d.qty&&d.unit?`${d.qty} ${d.unit}`:null,water:d.water&&d.waterUnit?`${d.water} ${d.waterUnit}`:null,urgency,sub,due:dueDate});
       });
-      if(c.successionDays){
-        const groupKey=`${c.name}::${c.variety}`;
-        if(seenSuccession.has(groupKey)) return;
-        const sameCrops=(crops||[]).filter(x=>!x.archived&&x.name===c.name&&x.variety===c.variety&&x.successionDays&&Number(x.successionDays)===Number(c.successionDays)&&x.seedDate);
-        // Also find any crops with same name+variety (including ones without successionDays) to get latest seed date
-        const allSameVariety=(crops||[]).filter(x=>!x.archived&&x.name===c.name&&x.variety===c.variety&&x.seedDate);
-        const latestSeedDate=allSameVariety.map(x=>x.seedDate).sort().pop()||c.seedDate;
-        const oldestCrop=sameCrops.sort((a,b)=>a.seedDate.localeCompare(b.seedDate))[0]||c;
-        const nextSowDate=succDate(latestSeedDate,c.successionDays);
-        const diff=daysUntil(nextSowDate);
-        if(diff!==null&&(diff<=7||diff<0)){
-          seenSuccession.add(groupKey);
-          const urgency=diff<0?"overdue":diff===0?"overdue":"soon";
-          const sub=diff<0?`${Math.abs(diff)}d overdue - sow now!`:diff===0?"Sow today!":`Sow in ${diff}d`;
-          tasks.push({id:`suc-${oldestCrop.id}`,type:"suc",crop:oldestCrop,nutrient:null,urgency,sub,due:nextSowDate,daysOverdue:diff<0?Math.abs(diff):0});
-        }
+    });
+    // Succession-sowing alerts — single shared computation, see computeSuccessionAlerts.
+    // Shown in the list up to 7 days ahead of due (unlike the nav badge, which only
+    // counts the strictly due-now ones — this list is meant to give advance notice).
+    computeSuccessionAlerts(crops).forEach(({crop,nextSowDate,diff})=>{
+      if(diff<=7||diff<0){
+        const urgency=diff<0?"overdue":diff===0?"overdue":"soon";
+        const sub=diff<0?`${Math.abs(diff)}d overdue - sow now!`:diff===0?"Sow today!":`Sow in ${diff}d`;
+        tasks.push({id:`suc-${crop.id}`,type:"suc",crop,nutrient:null,urgency,sub,due:nextSowDate,daysOverdue:diff<0?Math.abs(diff):0});
       }
     });
     return tasks.sort((a,b)=>({overdue:0,soon:1,upcoming:2}[a.urgency]||0)-({overdue:0,soon:1,upcoming:2}[b.urgency]||0));
@@ -3132,10 +3157,10 @@ function TodoPanel({show,crops,todos,onAddTodo,onEditTodo,onToggleTodo,onDeleteT
             </div>
 
             {/* Empty */}
-            {pending.length===0&&done.length===0&&succTasks.filter(t=>!dismissedSucc.includes(t.id)).length===0&&<div style={{textAlign:"center",padding:"2rem 0",color:"rgba(255,255,255,0.2)",fontStyle:"italic",fontSize:"0.9rem"}}>No tasks yet - you're all caught up 🌿</div>}
+            {pending.length===0&&done.length===0&&succTasks.length===0&&<div style={{textAlign:"center",padding:"2rem 0",color:"rgba(255,255,255,0.2)",fontStyle:"italic",fontSize:"0.9rem"}}>No tasks yet - you're all caught up 🌿</div>}
 
             {/* Succession planting reminders */}
-            {succTasks.filter(t=>!dismissedSucc.includes(t.id)).map(t=>{
+            {succTasks.map(t=>{
               const acc=cropAccent(t.crop);
               const isOverdue=t.urgency==="overdue";
               return(
@@ -4166,7 +4191,7 @@ function App() {
       if(pastDays<=0) return;
       const url=`https://api.open-meteo.com/v1/forecast?latitude=${lat}&longitude=${lon}&daily=precipitation_sum&past_days=${pastDays}&forecast_days=1&timezone=auto&precipitation_unit=inch`;
       rainSyncRef.current.lastFetch=Date.now();
-      const res=await fetch(url);
+      const res=await fetchWithTimeout(url,10000);
       if(!res.ok) return;
       const raw=await res.json();
       if(!raw?.daily?.time) return;
@@ -4993,28 +5018,20 @@ Give ONE concise actionable recommendation (1-2 sentences max). Start with a rel
     setTodos(ts=>ts.map(t=>t.id===id?{...t,text,due:due||null}:t));
   };
 
-  const seenSuccBadge=new Set();
-  const taskCount=active.reduce((acc,c)=>{
+  // Strictly overdue feeds only — schedule interval has actually passed
+  const feedAlertCount=active.reduce((acc,c)=>{
     const s=c.feedSchedules||{};const fl=c.feedLog||[];
-    const overdueFeeds=Object.entries(s).filter(([n,d])=>{const l=[...fl].reverse().find(f=>f.nutrient===n);return l&&daysAgo(l.date)>=scheduleDays(d);}).length;
-    let ss=0;
-    if(c.successionDays&&c.seedDate){
-      const groupKey=`${c.name}::${c.variety}`;
-      if(!seenSuccBadge.has(groupKey)){
-        seenSuccBadge.add(groupKey);
-        const sameCrops=active.filter(x=>x.name===c.name&&x.variety===c.variety&&x.successionDays&&Number(x.successionDays)===Number(c.successionDays)&&x.seedDate);
-        const allSameVariety=active.filter(x=>x.name===c.name&&x.variety===c.variety&&x.seedDate);
-        const latestSeedDate=allSameVariety.map(x=>x.seedDate).sort().pop()||c.seedDate;
-        if(daysUntil(succDate(latestSeedDate,c.successionDays))<=7) ss=1;
-      }
-    }
-    return acc+overdueFeeds+ss;
-  },0)+todos.filter(t=>!t.done).length;
+    return acc+Object.entries(s).filter(([n,d])=>{const l=[...fl].reverse().find(f=>f.nutrient===n);return l&&daysAgo(l.date)>=scheduleDays(d);}).length;
+  },0);
+  // Only "sow now" prompts (due today or overdue) count as urgent — not the 7-day advance heads-up.
+  // Same shared computation the To-Do list uses, so these two can never silently disagree.
+  const succAlertCount=computeSuccessionAlerts(active).filter(a=>a.diff<=0).length;
+  // Only todos whose due date has actually passed count toward the badge.
+  const overdueTodoCount=todos.filter(t=>!t.done&&t.due&&t.due<todayStr()).length;
+  const taskCount=feedAlertCount+succAlertCount+overdueTodoCount;
 
   const syncedCrop=selCrop?crops.find(c=>c.id===selCrop.id)||selCrop:null;
 
-  const overdueFeeds=active.reduce((acc,c)=>{const s=c.feedSchedules||{};const fl=c.feedLog||[];return acc+Object.entries(s).filter(([n,d])=>{const l=[...fl].reverse().find(f=>f.nutrient===n);return l&&daysAgo(l.date)>=scheduleDays(d);}).length;},0);
-  const totalAlerts=taskCount+overdueFeeds;
   return(
     <div style={{width:"100%",height:"100%",background:C.bg,color:"white",display:"flex",flexDirection:"column",overflow:"hidden",position:"fixed",top:0,left:0,right:0,bottom:0}}>
       {/* ── Fixed header ── */}
