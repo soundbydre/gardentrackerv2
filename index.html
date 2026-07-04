@@ -290,19 +290,26 @@ const db2 = {
 
   // ── Todos ─────────────────────────────────────────────────────
   async getTodos(gardenId) {
-    const {data} = await sb.from('todos').select('*').eq('garden_id',gardenId).order('created_at');
-    return (data||[]).map(t=>({id:t.id,text:t.text,due:t.due_date,done:t.done}));
+    const {data} = await sb.from('todos').select('*').eq('garden_id',gardenId).order('sort_order',{ascending:true,nullsFirst:false}).order('created_at');
+    return (data||[]).map(t=>({id:t.id,text:t.text,due:t.due_date,done:t.done,sortOrder:t.sort_order}));
   },
   async addTodo(gardenId, text, due=null) {
-    const {data} = await sb.from('todos').insert({garden_id:gardenId,text,due_date:due,done:false}).select().single();
-    return data?{id:data.id,text:data.text,due:data.due_date,done:data.done}:null;
+    const {data:existing} = await sb.from('todos').select('sort_order').eq('garden_id',gardenId).order('sort_order',{ascending:false,nullsFirst:false}).limit(1);
+    const nextOrder=(existing?.[0]?.sort_order??-1)+1;
+    const {data} = await sb.from('todos').insert({garden_id:gardenId,text,due_date:due,done:false,sort_order:nextOrder}).select().single();
+    return data?{id:data.id,text:data.text,due:data.due_date,done:data.done,sortOrder:data.sort_order}:null;
   },
   async updateTodo(id, updates) {
     const row={};
     if('done' in updates) row.done=updates.done;
     if('text' in updates) row.text=updates.text;
     if('due' in updates) row.due_date=updates.due;
+    if('sortOrder' in updates) row.sort_order=updates.sortOrder;
     await sb.from('todos').update(row).eq('id',id);
+  },
+  async reorderTodos(orderedIds) {
+    // Batch-write new sort_order values reflecting the dragged order
+    await Promise.all(orderedIds.map((id,i)=>sb.from('todos').update({sort_order:i}).eq('id',id)));
   },
   async deleteTodo(id) {
     await sb.from('todos').delete().eq('id',id);
@@ -942,7 +949,7 @@ function Wizard({onComplete,onImportV1FromWizard}) {
 
 
 
-function SettingsPanel({show,settings,locations,locationMeta,crops,user,syncing,onSave,onSignOut,onClose,onExport,onImport,onImportV1}) {
+function SettingsPanel({show,settings,locations,locationMeta,crops,user,syncing,onSave,onSignOut,onClose,onExport,onImport,onImportV1,onDirtyChange}) {
   const [name,setName]=useState(settings?.gardenName||"");
   const [zip,setZip]=useState(settings?.zip||"");
   const [zone,setZone]=useState(settings?.zone||"");
@@ -965,6 +972,18 @@ function SettingsPanel({show,settings,locations,locationMeta,crops,user,syncing,
       setSaved(false);setEditIdx(null);setNewLoc("");
     }
   },[show]);
+
+  // Report unsaved-changes state up to App so navigating away (via the bottom nav)
+  // can warn before discarding edits — covers name/zip/zone plus location edits
+  // and reordering, since a drag doesn't persist until Save Settings is tapped.
+  const isDirty = show && (
+    name!==(settings?.gardenName||"") ||
+    zip!==(settings?.zip||"") ||
+    zone!==(settings?.zone||"") ||
+    JSON.stringify(locs)!==JSON.stringify(locations||[]) ||
+    JSON.stringify(locMeta)!==JSON.stringify(locationMeta||{})
+  );
+  useEffect(()=>{ onDirtyChange&&onDirtyChange(isDirty); },[isDirty]);
 
   const cropCountForLoc=loc=>(crops||[]).filter(c=>!c.archived&&c.location===loc).length;
   const [newLocOutdoor,setNewLocOutdoor]=useState(true);
@@ -991,7 +1010,7 @@ function SettingsPanel({show,settings,locations,locationMeta,crops,user,syncing,
           </div>
         </div>
       </div>
-      <div style={{flex:1,overflowY:"auto",WebkitOverflowScrolling:"touch",padding:"20px 16px",paddingBottom:"calc(max(80px, env(safe-area-inset-bottom) + 62px) + 16px)"}}>
+      <div style={{flex:1,overflowY:"auto",WebkitOverflowScrolling:"touch",padding:"20px 16px",paddingBottom:"calc(max(80px, env(safe-area-inset-bottom) + 62px) + 90px)"}}>
         <div style={{display:"flex",flexDirection:"column",gap:20}}>
 
           {user&&(
@@ -1049,13 +1068,17 @@ function SettingsPanel({show,settings,locations,locationMeta,crops,user,syncing,
           <div>
             <div style={{fontSize:"0.68rem",fontWeight:700,letterSpacing:"0.09em",textTransform:"uppercase",color:"rgba(134,239,172,0.55)",marginBottom:"7px"}}>Locations</div>
             <div style={{display:"flex",flexDirection:"column",gap:8}}>
-              {locs.map((loc,i)=>{
+              <DragReorderList
+                items={locs}
+                keyFn={loc=>loc}
+                rowHeight={56}
+                onReorderPreview={next=>setLocs(next)}
+                onReorderCommit={()=>{}}
+                renderItem={(loc,i,{dragHandleProps})=>{
                 const count=cropCountForLoc(loc);
                 const accent=LOC_ACCENT_COLORS[i%LOC_ACCENT_COLORS.length];
-                const moveUp=()=>setLocs(ls=>{const a=[...ls];[a[i-1],a[i]]=[a[i],a[i-1]];return a;});
-                const moveDown=()=>setLocs(ls=>{const a=[...ls];[a[i],a[i+1]]=[a[i+1],a[i]];return a;});
                 if(editIdx===i) return(
-                  <div key={i} style={{display:"flex",flexDirection:"column",gap:8,background:C.bgCard,borderRadius:"12px",padding:"11px 14px",border:"1px solid rgba(255,255,255,0.07)",borderLeft:`3px solid ${accent}`}}>
+                  <div style={{display:"flex",flexDirection:"column",gap:8,background:C.bgCard,borderRadius:"12px",padding:"11px 14px",border:"1px solid rgba(255,255,255,0.07)",borderLeft:`3px solid ${accent}`}}>
                     <div style={{display:"flex",alignItems:"center",gap:10}}>
                       <input value={editVal} onChange={e=>setEditVal(e.target.value)} autoFocus style={{flex:1,background:"transparent",border:"none",outline:"none",fontSize:"0.92rem",color:"white"}}/>
                       <button onClick={()=>{if(editVal.trim())setLocs(ls=>ls.map((x,j)=>j===i?editVal.trim():x));setEditIdx(null);}} style={{background:C.green,border:"none",borderRadius:"7px",padding:"5px 10px",color:"white",fontWeight:700,cursor:"pointer",fontSize:"0.85rem"}}>Save</button>
@@ -1070,11 +1093,8 @@ function SettingsPanel({show,settings,locations,locationMeta,crops,user,syncing,
                   </div>
                 );
                 return(
-                  <div key={i} style={{display:"flex",alignItems:"center",gap:8,background:C.bgCard,borderRadius:"12px",padding:"11px 14px",border:"1px solid rgba(255,255,255,0.07)",borderLeft:`3px solid ${accent}`}}>
-                    <div style={{display:"flex",flexDirection:"row",gap:0,flexShrink:0}}>
-                      <button onClick={moveUp} disabled={i===0} style={{background:"none",border:"none",color:i===0?"rgba(255,255,255,0.1)":"rgba(232,245,233,0.5)",cursor:i===0?"default":"pointer",fontSize:"1rem",padding:"8px 10px",minWidth:"36px",minHeight:"36px",display:"flex",alignItems:"center",justifyContent:"center"}}>▲</button>
-                      <button onClick={moveDown} disabled={i===locs.length-1} style={{background:"none",border:"none",color:i===locs.length-1?"rgba(255,255,255,0.1)":"rgba(232,245,233,0.5)",cursor:i===locs.length-1?"default":"pointer",fontSize:"1rem",padding:"8px 10px",minWidth:"36px",minHeight:"36px",display:"flex",alignItems:"center",justifyContent:"center"}}>▼</button>
-                    </div>
+                  <div style={{display:"flex",alignItems:"center",gap:8,background:C.bgCard,borderRadius:"12px",padding:"11px 14px",border:"1px solid rgba(255,255,255,0.07)",borderLeft:`3px solid ${accent}`}}>
+                    <div {...dragHandleProps} style={{...dragHandleProps.style,flexShrink:0,color:"rgba(232,245,233,0.3)",fontSize:"1.1rem",padding:"8px 6px",display:"flex",alignItems:"center",justifyContent:"center"}} aria-label="Drag to reorder">⠿</div>
                     <span style={{flex:1,fontSize:"0.92rem",color:"rgba(232,245,233,0.85)"}}>📍 {loc}</span>
                     {locMeta[loc]?.outdoor===true&&<span style={{fontSize:"0.62rem",fontWeight:700,color:C.green,background:"rgba(34,197,94,0.1)",border:"1px solid rgba(34,197,94,0.2)",borderRadius:"6px",padding:"2px 6px"}}>OUT</span>}
                     {locMeta[loc]?.outdoor===false&&<span style={{fontSize:"0.62rem",fontWeight:700,color:"#60a5fa",background:"rgba(59,130,246,0.1)",border:"1px solid rgba(59,130,246,0.2)",borderRadius:"6px",padding:"2px 6px"}}>IN</span>}
@@ -1087,7 +1107,7 @@ function SettingsPanel({show,settings,locations,locationMeta,crops,user,syncing,
                     )}
                   </div>
                 );
-              })}
+              }}/>
               <button onClick={()=>setShowAddLoc(true)} style={{background:"rgba(34,197,94,0.1)",border:"1px solid rgba(34,197,94,0.25)",borderRadius:"10px",padding:"12px",fontSize:"0.9rem",fontWeight:700,color:C.green,cursor:"pointer",width:"100%"}}>+ Add Location</button>
             </div>
           </div>
@@ -1117,10 +1137,6 @@ function SettingsPanel({show,settings,locations,locationMeta,crops,user,syncing,
               </div>
             </div>
           )}
-
-          <button onClick={()=>{if(!validZip)return;setSaved(true);onSave({gardenName:name.trim()||"My Garden",zone,zip},locs,locMeta);setTimeout(()=>setSaved(false),1500);}} disabled={!validZip} style={{background:saved?"rgba(34,197,94,0.2)":!validZip?"rgba(255,255,255,0.06)":C.green,border:saved?`1px solid ${C.green}`:"none",borderRadius:"14px",padding:"16px",fontSize:"0.95rem",fontWeight:700,color:saved?C.green:!validZip?"rgba(232,245,233,0.25)":"white",cursor:validZip?"pointer":"not-allowed"}}>
-            {saved?"Saved!":"Save Settings"}
-          </button>
 
           {/* Backup / Restore */}
           {user&&(
@@ -1159,6 +1175,12 @@ function SettingsPanel({show,settings,locations,locationMeta,crops,user,syncing,
             <div style={{fontSize:"0.68rem",color:"rgba(232,245,233,0.2)"}}>GARDEN TRACKER v2.0</div>
           </div>
         </div>
+      </div>
+      {/* Sticky save footer — always visible above the nav bar, no scrolling required */}
+      <div style={{position:"absolute",left:0,right:0,bottom:"calc(max(80px, env(safe-area-inset-bottom) + 62px))",padding:"12px 16px 14px",background:`linear-gradient(to top, ${C.bg} 78%, transparent)`,zIndex:5}}>
+        <button onClick={()=>{if(!validZip)return;setSaved(true);onSave({gardenName:name.trim()||"My Garden",zone,zip},locs,locMeta);setTimeout(()=>setSaved(false),1500);}} disabled={!validZip} style={{width:"100%",background:saved?"rgba(34,197,94,0.2)":!validZip?"rgba(255,255,255,0.06)":C.green,border:saved?`1px solid ${C.green}`:"none",borderRadius:"14px",padding:"16px",fontSize:"0.95rem",fontWeight:700,color:saved?C.green:!validZip?"rgba(232,245,233,0.25)":"white",cursor:validZip?"pointer":"not-allowed",boxShadow:!validZip?"none":"0 4px 16px rgba(34,197,94,0.3)"}}>
+          {saved?"✓ Saved!":"Save Settings"}
+        </button>
       </div>
       {confirmDeleteLoc&&(
         <DarkConfirmSheet show={true} onClose={()=>setConfirmDeleteLoc(null)} title="Delete location?" message={confirmDeleteLoc?`"${confirmDeleteLoc.name}" will be permanently removed.`:""} confirmLabel="Delete" danger={true} onConfirm={()=>{setLocs(ls=>ls.filter((_,j)=>j!==confirmDeleteLoc.idx));setConfirmDeleteLoc(null);}}/>
@@ -1517,6 +1539,77 @@ function CropFormPanel({show,initial,locations,cropNames,varieties,containerSize
 
 // ── Crop Detail Panel (full-screen redesign) ───────────────────
 // Dark bottom sheet primitive used by all sheets in crop detail
+// ── DragReorderList — shared touch/mouse drag-to-reorder for vertical lists ──
+// Each row is wrapped so it can visually lift and shift as items are dragged over
+// one another. The consumer supplies a drag-handle element via renderItem's
+// dragHandleProps; only that handle triggers a drag (rows stay tappable elsewhere).
+function DragReorderList({items,keyFn,rowHeight=64,onReorderPreview,onReorderCommit,renderItem}) {
+  const [dragIdx,setDragIdx]=useState(null);
+  const [dragY,setDragY]=useState(0);
+  const startYRef=useRef(0);
+  const curIdxRef=useRef(null);
+  const itemsRef=useRef(items);
+  itemsRef.current=items;
+
+  const moveDrag=clientY=>{
+    if(curIdxRef.current===null) return;
+    const delta=clientY-startYRef.current;
+    setDragY(delta);
+    const shift=Math.round(delta/rowHeight);
+    if(shift!==0){
+      const from=curIdxRef.current;
+      const to=Math.max(0,Math.min(itemsRef.current.length-1,from+shift));
+      if(to!==from){
+        const next=[...itemsRef.current];
+        const [moved]=next.splice(from,1);
+        next.splice(to,0,moved);
+        curIdxRef.current=to;
+        startYRef.current=clientY;
+        setDragY(0);
+        setDragIdx(to);
+        onReorderPreview(next);
+      }
+    }
+  };
+  const endDrag=()=>{
+    if(curIdxRef.current===null) return;
+    curIdxRef.current=null;
+    setDragIdx(null);
+    setDragY(0);
+    onReorderCommit(itemsRef.current);
+  };
+  const startDrag=(idx,clientY)=>{
+    curIdxRef.current=idx;
+    startYRef.current=clientY;
+    setDragIdx(idx);
+    setDragY(0);
+  };
+
+  return items.map((item,i)=>{
+    const isDragging=dragIdx===i;
+    const dragHandleProps={
+      onTouchStart:e=>{e.stopPropagation();startDrag(i,e.touches[0].clientY);},
+      onTouchMove:e=>{e.stopPropagation();e.preventDefault();moveDrag(e.touches[0].clientY);},
+      onTouchEnd:e=>{e.stopPropagation();endDrag();},
+      onMouseDown:e=>{
+        e.stopPropagation();e.preventDefault();
+        startDrag(i,e.clientY);
+        const onMove=ev=>moveDrag(ev.clientY);
+        const onUp=()=>{endDrag();window.removeEventListener("mousemove",onMove);window.removeEventListener("mouseup",onUp);};
+        window.addEventListener("mousemove",onMove);
+        window.addEventListener("mouseup",onUp);
+      },
+      style:{touchAction:"none",cursor:isDragging?"grabbing":"grab"}
+    };
+    return(
+      <div key={keyFn(item)} style={{transform:isDragging?`translateY(${dragY}px) scale(1.02)`:"none",transition:isDragging?"none":"transform 0.15s ease",position:"relative",zIndex:isDragging?10:1,boxShadow:isDragging?"0 10px 28px rgba(0,0,0,0.45)":"none",borderRadius:"12px"}}>
+        {renderItem(item,i,{isDragging,dragHandleProps})}
+      </div>
+    );
+  });
+}
+
+
 function DarkSheet({show,onClose,title,children}) {
   if(!show) return null;
   return(
@@ -3053,7 +3146,7 @@ const URGENCY_STYLES={
   upcoming:{bg:"rgba(255,255,255,0.04)",border:"rgba(255,255,255,0.08)",dot:"rgba(255,255,255,0.25)",label:"UPCOMING",labelColor:"rgba(232,245,233,0.35)"},
 };
 
-function TodoPanel({show,crops,todos,onAddTodo,onEditTodo,onToggleTodo,onDeleteTodo,onLogFeed,onDeleteSchedule,onCropTap,onSuccessionSow,onRemoveSuccession,onSettings,onClose,confirmDeleteSucc,setConfirmDeleteSucc,confirmFeedTodo,setConfirmFeedTodo,confirmDeleteTodo,setConfirmDeleteTodo,confirmDeleteFeedSched,setConfirmDeleteFeedSched}) {
+function TodoPanel({show,crops,todos,onAddTodo,onEditTodo,onToggleTodo,onDeleteTodo,onLogFeed,onDeleteSchedule,onReorderTodosPreview,onReorderTodosCommit,onCropTap,onSuccessionSow,onRemoveSuccession,onSettings,onClose,confirmDeleteSucc,setConfirmDeleteSucc,confirmFeedTodo,setConfirmFeedTodo,confirmDeleteTodo,setConfirmDeleteTodo,confirmDeleteFeedSched,setConfirmDeleteFeedSched}) {
   const [editingTodo,setEditingTodo]=useState(null); // {id, text, due}
   const [confirmDoneTodo,setConfirmDoneTodo]=useState(null);
   const [tab,setTab]=useState("tasks");
@@ -3104,7 +3197,9 @@ function TodoPanel({show,crops,todos,onAddTodo,onEditTodo,onToggleTodo,onDeleteT
   const allTasks=genFeedTasks();
   const feedTasks=allTasks.filter(t=>t.type==="feed");
   const succTasks=allTasks.filter(t=>t.type==="suc");
-  const pending=[...todos].filter(t=>!t.done).sort((a,b)=>{if(a.due&&b.due)return a.due.localeCompare(b.due);if(a.due)return -1;if(b.due)return 1;return 0;});
+  // Manual drag order (from sort_order) is now the source of truth for pending tasks —
+  // no automatic due-date sort, since that would fight with the user's own ordering.
+  const pending=todos.filter(t=>!t.done);
   const done=todos.filter(t=>t.done);
   const overdueCount=feedTasks.filter(t=>t.urgency==="overdue"||t.urgency==="soon").length;
 
@@ -3187,21 +3282,29 @@ function TodoPanel({show,crops,todos,onAddTodo,onEditTodo,onToggleTodo,onDeleteT
             {/* User tasks */}
 
             {/* Pending tasks */}
-            {pending.map(t=>{
-              const isOverdue=t.due&&t.due<t0;
-              const di=t.due?daysUntil(t.due):null;
-              return(
-                <div key={t.id} style={{display:"flex",alignItems:"flex-start",gap:12,background:isOverdue?"rgba(245,158,11,0.07)":C.bgCard,border:`1px solid ${isOverdue?"rgba(245,158,11,0.2)":"rgba(255,255,255,0.06)"}`,borderRadius:"14px",padding:"12px 14px"}}>
-                  <div onClick={()=>setConfirmDoneTodo(t)} style={{width:20,height:20,borderRadius:"6px",flexShrink:0,marginTop:1,border:`1.5px solid ${isOverdue?"#f59e0b":"rgba(255,255,255,0.22)"}`,background:"transparent",cursor:"pointer",display:"flex",alignItems:"center",justifyContent:"center"}}/>
-                  <div onClick={()=>setEditingTodo({id:t.id,text:t.text,due:t.due||""})} style={{flex:1,cursor:"pointer"}}>
-                    <div style={{fontSize:"0.92rem",color:"white",lineHeight:1.4}}>{t.text}</div>
-                    {t.due&&<div style={{fontSize:"0.72rem",color:isOverdue?"#fbbf24":"rgba(232,245,233,0.35)",marginTop:3,fontWeight:isOverdue?600:400}}>{isOverdue?`⚠ Due ${fmtDate(t.due)}`:di===0?"Due today":`Due ${fmtDate(t.due)}`}</div>}
-                    {!t.due&&<div style={{fontSize:"0.68rem",color:"rgba(232,245,233,0.2)",marginTop:2}}>Tap to edit or add due date</div>}
+            <DragReorderList
+              items={pending}
+              keyFn={t=>t.id}
+              rowHeight={66}
+              onReorderPreview={next=>{onReorderTodosPreview&&onReorderTodosPreview(next);}}
+              onReorderCommit={next=>{onReorderTodosCommit&&onReorderTodosCommit(next.map(t=>t.id));}}
+              renderItem={(t,i,{dragHandleProps})=>{
+                const isOverdue=t.due&&t.due<t0;
+                const di=t.due?daysUntil(t.due):null;
+                return(
+                  <div style={{display:"flex",alignItems:"flex-start",gap:8,background:isOverdue?"rgba(245,158,11,0.07)":C.bgCard,border:`1px solid ${isOverdue?"rgba(245,158,11,0.2)":"rgba(255,255,255,0.06)"}`,borderRadius:"14px",padding:"12px 10px 12px 6px"}}>
+                    <div {...dragHandleProps} style={{...dragHandleProps.style,flexShrink:0,color:"rgba(232,245,233,0.25)",fontSize:"1.05rem",padding:"6px 4px",marginTop:1,display:"flex",alignItems:"center",justifyContent:"center"}} aria-label="Drag to reorder">⠿</div>
+                    <div onClick={()=>setConfirmDoneTodo(t)} style={{width:20,height:20,borderRadius:"6px",flexShrink:0,marginTop:1,border:`1.5px solid ${isOverdue?"#f59e0b":"rgba(255,255,255,0.22)"}`,background:"transparent",cursor:"pointer",display:"flex",alignItems:"center",justifyContent:"center"}}/>
+                    <div onClick={()=>setEditingTodo({id:t.id,text:t.text,due:t.due||""})} style={{flex:1,cursor:"pointer"}}>
+                      <div style={{fontSize:"0.92rem",color:"white",lineHeight:1.4}}>{t.text}</div>
+                      {t.due&&<div style={{fontSize:"0.72rem",color:isOverdue?"#fbbf24":"rgba(232,245,233,0.35)",marginTop:3,fontWeight:isOverdue?600:400}}>{isOverdue?`⚠ Due ${fmtDate(t.due)}`:di===0?"Due today":`Due ${fmtDate(t.due)}`}</div>}
+                      {!t.due&&<div style={{fontSize:"0.68rem",color:"rgba(232,245,233,0.2)",marginTop:2}}>Tap to edit or add due date</div>}
+                    </div>
+                    <button onClick={()=>setConfirmDelete(t)} style={{background:"none",border:"none",color:"rgba(255,255,255,0.2)",fontSize:"1.2rem",cursor:"pointer",padding:"0 2px",lineHeight:1,flexShrink:0}}>×</button>
                   </div>
-                  <button onClick={()=>setConfirmDelete(t)} style={{background:"none",border:"none",color:"rgba(255,255,255,0.2)",fontSize:"1.2rem",cursor:"pointer",padding:"0 2px",lineHeight:1,flexShrink:0}}>×</button>
-                </div>
-              );
-            })}
+                );
+              }}
+            />
             {done.length>0&&(
               <div>
                 <button onClick={()=>setShowDone(v=>!v)} style={{background:"none",border:"none",cursor:"pointer",fontSize:"0.78rem",fontWeight:700,color:"rgba(232,245,233,0.3)",padding:"4px 0",display:"flex",alignItems:"center",gap:6}}>
@@ -4498,10 +4601,14 @@ Give ONE concise actionable recommendation (1-2 sentences max). Start with a rel
   const [navGuardPending,setNavGuardPending] = useState(null); // target view waiting for confirm
 
   // Intercept nav taps when unsaved changes could be lost
+  const [settingsDirty,setSettingsDirty] = useState(false);
   const handleNavTap = (targetView, opts={}) => {
     const formOpen = view==="addCrop" || view==="editCrop";
+    const settingsOpenDirty = view==="settings" && settingsDirty;
     if(formOpen) {
-      setNavGuardPending({view: targetView, opts});
+      setNavGuardPending({view: targetView, opts, from:"cropForm"});
+    } else if(settingsOpenDirty) {
+      setNavGuardPending({view: targetView, opts, from:"settings"});
     } else {
       if(opts.pre) opts.pre();
       setView(targetView);
@@ -5014,8 +5121,23 @@ Give ONE concise actionable recommendation (1-2 sentences max). Start with a rel
     setTodos(ts=>ts.filter(t=>t.id!==id));
   };
   const editTodo=async(id,text,due)=>{
-    await db2.updateTodo(id,{text,due_date:due||null});
+    await db2.updateTodo(id,{text,due:due||null});
     setTodos(ts=>ts.map(t=>t.id===id?{...t,text,due:due||null}:t));
+  };
+  // Live drag preview — just reorders local state, no network call, so dragging feels instant
+  const reorderTodosPreview=newPendingOrder=>{
+    setTodos(ts=>{
+      const doneOnes=ts.filter(t=>t.done);
+      return [...newPendingOrder,...doneOnes];
+    });
+  };
+  // Drop — persist the final order's sort_order values to Supabase
+  const reorderTodosCommit=orderedIds=>{
+    db2.reorderTodos(orderedIds);
+    setTodos(ts=>ts.map(t=>{
+      const idx=orderedIds.indexOf(t.id);
+      return idx===-1?t:{...t,sortOrder:idx};
+    }));
   };
 
   // Strictly overdue feeds only — schedule interval has actually passed
@@ -5477,12 +5599,17 @@ Give ONE concise actionable recommendation (1-2 sentences max). Start with a rel
           <div onClick={e=>e.stopPropagation()} style={{position:"relative",width:"100%",background:"#1a2b1c",borderRadius:"20px 20px 0 0",padding:"20px 20px max(28px,env(safe-area-inset-bottom))",zIndex:1}}>
             <div style={{width:36,height:4,borderRadius:2,background:"rgba(255,255,255,0.2)",margin:"0 auto 20px"}}/>
             <div style={{fontSize:"1.05rem",fontWeight:700,color:"white",marginBottom:6}}>Unsaved changes</div>
-            <div style={{fontSize:"0.85rem",color:"rgba(232,245,233,0.5)",marginBottom:24,lineHeight:1.5}}>You have unsaved crop data. Navigating away will discard your changes.</div>
+            <div style={{fontSize:"0.85rem",color:"rgba(232,245,233,0.5)",marginBottom:24,lineHeight:1.5}}>
+              {navGuardPending.from==="settings"
+                ?"You have unsaved settings or location changes, including any reordering. Navigating away will discard them."
+                :"You have unsaved crop data. Navigating away will discard your changes."}
+            </div>
             <div style={{display:"flex",flexDirection:"column",gap:10}}>
               <button onClick={()=>{
                 const pending=navGuardPending;
                 setNavGuardPending(null);
-                setEditCrop(null);
+                if(pending.from==="settings") setSettingsDirty(false);
+                else setEditCrop(null);
                 if(pending.opts?.pre) pending.opts.pre();
                 if(pending.view==="addCrop") navigate("addCrop");
                 else setView(pending.view);
@@ -5531,7 +5658,7 @@ Give ONE concise actionable recommendation (1-2 sentences max). Start with a rel
       <CropFormPanel show={view==="addCrop"||view==="editCrop"} initial={view==="editCrop"?editCrop:(view==="addCrop"&&editCrop?.id===null?editCrop:null)} locations={locations} cropNames={cropNames} varieties={varieties} containerSizes={containerSizes} onAddContainerSize={s=>setContainerSizes(cs=>[...new Set([...cs,s])])} onRemoveCropName={n=>setCropNames(cs=>cs.filter(x=>x!==n))} onRemoveVariety={(name,v)=>setVarieties(vs=>({...vs,[name]:(vs[name]||[]).filter(x=>x!==v)}))} onRemoveContainerSize={s=>setContainerSizes(cs=>cs.filter(x=>x!==s))} defaultLocation={view==="addCrop"&&!editCrop?selLoc:null}
         onSave={saveCrop} onClose={()=>{setEditCrop(null);setView(view==="editCrop"?"crop":"dashboard");}}/>
 
-      <TodoPanel show={view==="todo"} crops={crops} todos={todos} onAddTodo={addTodo} onEditTodo={editTodo} onToggleTodo={toggleTodo} onDeleteTodo={deleteTodo} onLogFeed={logFeed} onDeleteSchedule={deleteSchedule} onCropTap={c=>{setSelCrop(c);setView("crop");}} onSuccessionSow={c=>{setEditCrop({...c,id:null,seedDate:todayStr(),stage:"Seed",startType:c.startType||"direct",successionDays:null,stageHistory:[],waterLog:[],feedLog:[],harvests:[],notes:[],feedSchedules:{}});setView("addCrop");}} onRemoveSuccession={async cropId=>{await db2.updateCrop(cropId,{successionDays:null});setCrops(cs=>cs.map(c=>c.id===cropId?{...c,successionDays:null}:c));}} onSettings={()=>setView("settings")} confirmDeleteSucc={confirmDeleteSucc} setConfirmDeleteSucc={setConfirmDeleteSucc} confirmFeedTodo={confirmFeedTodo} setConfirmFeedTodo={setConfirmFeedTodo} confirmDeleteTodo={confirmDeleteTodo} setConfirmDeleteTodo={setConfirmDeleteTodo} confirmDeleteFeedSched={confirmDeleteFeedSched} setConfirmDeleteFeedSched={setConfirmDeleteFeedSched} onClose={()=>setView("dashboard")}/>
+      <TodoPanel show={view==="todo"} crops={crops} todos={todos} onAddTodo={addTodo} onEditTodo={editTodo} onToggleTodo={toggleTodo} onDeleteTodo={deleteTodo} onLogFeed={logFeed} onDeleteSchedule={deleteSchedule} onReorderTodosPreview={reorderTodosPreview} onReorderTodosCommit={reorderTodosCommit} onCropTap={c=>{setSelCrop(c);setView("crop");}} onSuccessionSow={c=>{setEditCrop({...c,id:null,seedDate:todayStr(),stage:"Seed",startType:c.startType||"direct",successionDays:null,stageHistory:[],waterLog:[],feedLog:[],harvests:[],notes:[],feedSchedules:{}});setView("addCrop");}} onRemoveSuccession={async cropId=>{await db2.updateCrop(cropId,{successionDays:null});setCrops(cs=>cs.map(c=>c.id===cropId?{...c,successionDays:null}:c));}} onSettings={()=>setView("settings")} confirmDeleteSucc={confirmDeleteSucc} setConfirmDeleteSucc={setConfirmDeleteSucc} confirmFeedTodo={confirmFeedTodo} setConfirmFeedTodo={setConfirmFeedTodo} confirmDeleteTodo={confirmDeleteTodo} setConfirmDeleteTodo={setConfirmDeleteTodo} confirmDeleteFeedSched={confirmDeleteFeedSched} setConfirmDeleteFeedSched={setConfirmDeleteFeedSched} onClose={()=>setView("dashboard")}/>
       <WeatherPanel show={view==="weather"} weatherData={weatherData} location={weatherLocation} loading={weatherLoading} error={weatherError} onRefresh={()=>settings?.zip&&loadWeather(settings.zip)} onSettings={()=>setView("settings")} expandedDay={expandedWeatherDay} setExpandedDay={setExpandedWeatherDay} onClose={()=>setView("dashboard")}/>
       <ReportPanel show={view==="report"} crops={crops} onRestore={restoreCrop} onDeleteCrop={async id=>{await db2.deleteCrop(id);setCrops(cs=>cs.filter(c=>c.id!==id));}} onSettings={()=>setView("settings")} confirmDeleteArchived={confirmDeleteArchived} setConfirmDeleteArchived={setConfirmDeleteArchived} confirmRestore={confirmRestore} setConfirmRestore={setConfirmRestore} onClose={()=>setView("dashboard")}/>
       <ArchivedCropsSheet show={!!showArchivedYear} year={showArchivedYear} crops={crops} onRestore={c=>setConfirmRestore(c)} onDeleteCrop={c=>setConfirmDeleteArchived(c)} onClose={()=>setShowArchivedYear(null)}/>
@@ -5612,7 +5739,7 @@ Give ONE concise actionable recommendation (1-2 sentences max). Start with a rel
         );
       })()}
       <SettingsPanel show={view==="settings"} settings={settings} locations={locations} locationMeta={locationMeta} crops={crops}
-        user={user} syncing={syncing}
+        user={user} syncing={syncing} onDirtyChange={setSettingsDirty}
         onSave={async(s,locs,locMeta)=>{
           // Update garden settings directly
           if(gardenId){
