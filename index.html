@@ -135,6 +135,13 @@ const db2 = {
   async deleteLocation(gardenId, name) {
     await sb.from('locations').delete().eq('garden_id',gardenId).eq('name',name);
   },
+  async renameLocation(gardenId, oldName, newName) {
+    // Rename the location row IN PLACE so its id (and every crop.location_id that
+    // references it) stays valid. Never delete a crop-bearing location — that could
+    // cascade-delete crops depending on the FK, which is exactly what a rename must avoid.
+    await sb.from('locations').update({name:newName}).eq('garden_id',gardenId).eq('name',oldName);
+    await sb.from('crops').update({location_name:newName}).eq('garden_id',gardenId).eq('location_name',oldName);
+  },
   async getLocationId(gardenId, name) {
     const {data} = await sb.from('locations').select('id').eq('garden_id',gardenId).eq('name',name).maybeSingle();
     return data?.id || null;
@@ -974,6 +981,9 @@ function SettingsPanel({show,settings,locations,locationMeta,crops,user,syncing,
   const [editVal,setEditVal]=useState("");
   const [saved,setSaved]=useState(false);
   const [confirmDeleteLoc,setConfirmDeleteLoc]=useState(null);
+  // Track location renames within this editing session (oldName -> newName) so the
+  // parent save can migrate crops + meta and not orphan crops attached to the old name.
+  const [renames,setRenames]=useState({});
 
   useEffect(()=>{
     if(show){
@@ -982,7 +992,7 @@ function SettingsPanel({show,settings,locations,locationMeta,crops,user,syncing,
       setZone(settings?.zone||"");
       setLocs(locations||[]);
       setLocMeta(locationMeta||{});
-      setSaved(false);setEditIdx(null);setNewLoc("");
+      setSaved(false);setEditIdx(null);setNewLoc("");setRenames({});
     }
   },[show]);
 
@@ -1058,7 +1068,7 @@ function SettingsPanel({show,settings,locations,locationMeta,crops,user,syncing,
                       setZoneLookupLoading(true);
                       const z=await lookupZoneFromZip(v);
                       setZoneLookupLoading(false);
-                      if(z&&USDA_ZONES_SHORT.includes(z)) setZone(z);
+                      if(z&&USDA_ZONES.includes(z)) setZone(z);
                     }
                   }} inputMode="numeric" maxLength={5} placeholder="e.g. 11565" style={{...iS,borderColor:zip&&!validZip?"rgba(239,68,68,0.5)":"rgba(255,255,255,0.1)"}}/>
                 </div>
@@ -1069,7 +1079,7 @@ function SettingsPanel({show,settings,locations,locationMeta,crops,user,syncing,
                   </div>
                   <select value={zone} onChange={e=>setZone(e.target.value)} style={{...iS,appearance:"none",color:zone?"white":"rgba(232,245,233,0.3)"}}>
                     <option value="" style={{background:C.bg}}>Select...</option>
-                    {USDA_ZONES_SHORT.map(z=>(
+                    {USDA_ZONES.map(z=>(
                       <option key={z} value={z} style={{background:C.bg}}>Zone {z}</option>
                     ))}
                   </select>
@@ -1094,7 +1104,13 @@ function SettingsPanel({show,settings,locations,locationMeta,crops,user,syncing,
                   <div style={{display:"flex",flexDirection:"column",gap:8,background:C.bgCard,borderRadius:"12px",padding:"11px 14px",border:"1px solid rgba(255,255,255,0.07)",borderLeft:`3px solid ${accent}`}}>
                     <div style={{display:"flex",alignItems:"center",gap:10}}>
                       <input value={editVal} onChange={e=>setEditVal(e.target.value)} autoFocus style={{flex:1,background:"transparent",border:"none",outline:"none",fontSize:"0.92rem",color:"white"}}/>
-                      <button onClick={()=>{if(editVal.trim())setLocs(ls=>ls.map((x,j)=>j===i?editVal.trim():x));setEditIdx(null);}} style={{background:C.green,border:"none",borderRadius:"7px",padding:"5px 10px",color:"white",fontWeight:700,cursor:"pointer",fontSize:"0.85rem"}}>Save</button>
+                      <button onClick={()=>{const nn=editVal.trim();const oldName=loc;if(nn&&nn!==oldName&&!locs.some((x,j)=>j!==i&&x===nn)){
+                        setLocs(ls=>ls.map((x,j)=>j===i?nn:x));
+                        // Migrate the OUT/IN flag to the new key so the rename doesn't drop it.
+                        setLocMeta(m=>{const nm={...m}; if(nm[oldName]!==undefined){nm[nn]=nm[oldName]; delete nm[oldName];} return nm;});
+                        // Record the rename so the parent save can re-point crops (collapse chains: A->B->C reads as A->C).
+                        setRenames(r=>{const nr={...r};let orig=oldName;for(const k in r){if(r[k]===oldName){orig=k;delete nr[k];}}if(orig!==nn)nr[orig]=nn;return nr;});
+                      }setEditIdx(null);}} style={{background:C.green,border:"none",borderRadius:"7px",padding:"5px 10px",color:"white",fontWeight:700,cursor:"pointer",fontSize:"0.85rem"}}>Save</button>
                       <button onClick={()=>setEditIdx(null)} style={{background:"none",border:"none",color:"rgba(232,245,233,0.3)",cursor:"pointer",fontSize:"1rem"}}>X</button>
                     </div>
                     {/* Outdoor toggle — only in edit mode */}
@@ -1191,7 +1207,7 @@ function SettingsPanel({show,settings,locations,locationMeta,crops,user,syncing,
       </div>
       {/* Sticky save footer — always visible above the nav bar, no scrolling required */}
       <div style={{position:"absolute",left:0,right:0,bottom:"calc(max(80px, var(--sab, env(safe-area-inset-bottom, 0px)) + 62px))",padding:"10px 16px 2px",background:`linear-gradient(to top, ${C.bg} 78%, transparent)`,zIndex:5}}>
-        <button onClick={()=>{if(!validZip)return;setSaved(true);onSave({gardenName:name.trim()||"My Garden",zone,zip},locs,locMeta);setTimeout(()=>setSaved(false),1500);}} disabled={!validZip} style={{width:"100%",background:saved?"rgba(34,197,94,0.2)":!validZip?"rgba(255,255,255,0.06)":C.green,border:saved?`1px solid ${C.green}`:"none",borderRadius:"14px",padding:"16px",fontSize:"0.95rem",fontWeight:700,color:saved?C.green:!validZip?"rgba(232,245,233,0.25)":"white",cursor:validZip?"pointer":"not-allowed",boxShadow:!validZip?"none":"0 4px 16px rgba(34,197,94,0.3)"}}>
+        <button onClick={()=>{if(!validZip)return;setSaved(true);onSave({gardenName:name.trim()||"My Garden",zone,zip},locs,locMeta,renames);setTimeout(()=>setSaved(false),1500);}} disabled={!validZip} style={{width:"100%",background:saved?"rgba(34,197,94,0.2)":!validZip?"rgba(255,255,255,0.06)":C.green,border:saved?`1px solid ${C.green}`:"none",borderRadius:"14px",padding:"16px",fontSize:"0.95rem",fontWeight:700,color:saved?C.green:!validZip?"rgba(232,245,233,0.25)":"white",cursor:validZip?"pointer":"not-allowed",boxShadow:!validZip?"none":"0 4px 16px rgba(34,197,94,0.3)"}}>
           {saved?"✓ Saved!":"Save Settings"}
         </button>
       </div>
@@ -1214,6 +1230,7 @@ function CropFormPanel({show,initial,locations,cropNames,varieties,containerSize
   const [showCropDrop,setShowCropDrop]=useState(false);
   const [showVarDrop,setShowVarDrop]=useState(false);
   const [saved,setSaved]=useState(false);
+  const savingRef=useRef(false); // synchronous double-submit guard (setSaved is async)
   const [showColorPicker,setShowColorPicker]=useState(false);
   const [showIconPicker,setShowIconPicker]=useState(false);
   const ICON_EMOJIS=["🍅","🥔","🌶","🥒","🫑","🥬","🫘","🧅","🧄","🥕","🌽","🥦","🥗","🍆","🌿","🪴","🌱","🌾","🍓","🍇","🍋","🫐","🍉","🍈","🌸","🌻","🌼","🌺","🪷","🌵","🎃","🫚","🫛","🌰","🍄","🪻"];
@@ -1256,12 +1273,15 @@ function CropFormPanel({show,initial,locations,cropNames,varieties,containerSize
   };
 
   const handleSave=()=>{
+    if(savingRef.current||saved) return; // ignore rapid re-entry / double-tap
     if(!validate())return;
+    savingRef.current=true;
     const now=todayStr();
     const cleanName=f.name.trim().split(" ").map(w=>w.match(/^[A-Z]+$/)?w:titleCase(w)).join(" ");
     const cleanVariety=f.variety?f.variety.trim().split(" ").map(w=>w.match(/^[IVXLCDM]+$/)?w:w.charAt(0).toUpperCase()+w.slice(1)).join(" "):"";
     const buildCrop=(idx,total)=>({
       ...f,
+      containerSize:f.inContainer?(f.containerSize||null):null,
       name:cleanName,
       variety:cleanVariety,
       // when duplicating without an explicit label, auto-number them #1..#N
@@ -1278,6 +1298,7 @@ function CropFormPanel({show,initial,locations,cropNames,varieties,containerSize
     setTimeout(()=>{
       for(let i=0;i<count;i++){ onSave(buildCrop(i,count)); }
       setSaved(false);
+      savingRef.current=false;
     },800);
   };
 
@@ -1423,7 +1444,7 @@ function CropFormPanel({show,initial,locations,cropNames,varieties,containerSize
                 <div style={{display:"flex",flexDirection:"column",gap:10}}>
                   <div>
                     {fLabel(seedLabel,true)}
-                    <input type="date" value={f.seedDate} onChange={e=>set("seedDate",e.target.value)} style={{...(errors.seedDate?errStyle:iStyle),colorScheme:"dark"}}/>
+                    <input type="date" value={f.seedDate} onChange={e=>set("seedDate",e.target.value)} max={todayStr()} style={{...(errors.seedDate?errStyle:iStyle),colorScheme:"dark"}}/>
                   </div>
                   <div>
                     {fLabel("Days to Maturity")}
@@ -2303,7 +2324,7 @@ function FeedLogSheet({show,crop,nutrients,onClose,onAddFeed,onUpdateSchedule,on
         <div>
           <div style={{fontSize:"0.72rem",fontWeight:600,color:"rgba(232,245,233,0.45)",marginBottom:6,textTransform:"uppercase",letterSpacing:"0.08em"}}>Date &amp; Time</div>
           <div style={{display:"flex",gap:8}}>
-            <input type="date" value={feedDate} onFocus={()=>setShowDrop(false)} onChange={e=>setFeedDate(e.target.value)} style={{...iStyle,flex:1}}/>
+            <input type="date" value={feedDate} onFocus={()=>setShowDrop(false)} onChange={e=>setFeedDate(e.target.value)} max={todayStr()} style={{...iStyle,flex:1}}/>
             <input type="time" value={feedTime} onFocus={()=>setShowDrop(false)} onChange={e=>setFeedTime(e.target.value)} style={{...iStyle,flex:1}}/>
           </div>
         </div>
@@ -2338,7 +2359,7 @@ function TransplantSheet({show,crop,locations,onClose,onTransplant}) {
         </div>
         <div>
           <div style={{fontSize:"0.72rem",fontWeight:600,color:"rgba(232,245,233,0.45)",marginBottom:6,textTransform:"uppercase",letterSpacing:"0.08em"}}>Date</div>
-          <input type="date" value={date} onChange={e=>setDate(e.target.value)} style={{...iStyle,width:"100%",colorScheme:"dark"}}/>
+          <input type="date" value={date} onChange={e=>setDate(e.target.value)} max={todayStr()} style={{...iStyle,width:"100%",colorScheme:"dark"}}/>
         </div>
         <div onClick={()=>setContainer(v=>!v)} style={{display:"flex",alignItems:"center",gap:12,padding:"12px 14px",background:container?"rgba(59,130,246,0.08)":"rgba(255,255,255,0.04)",border:`1.5px solid ${container?"rgba(59,130,246,0.3)":"rgba(255,255,255,0.1)"}`,borderRadius:"12px",cursor:"pointer"}}>
           <div style={{width:20,height:20,borderRadius:"6px",flexShrink:0,background:container?"#3b82f6":"transparent",border:`1.5px solid ${container?"#3b82f6":"rgba(255,255,255,0.25)"}`,display:"flex",alignItems:"center",justifyContent:"center"}}>
@@ -2786,6 +2807,7 @@ function CropCard({crop,onClick,onWater}) {
 
 // ── NewCropCard (redesigned dashboard flat list) ────────────────
 function NewCropCard({crop,onTap,onWater,onFeed,sortMode}) {
+  const [watering,setWatering]=useState(false); // in-flight guard so a double-tap can't log twice
   const sc=STAGE_COLORS[crop.stage]||STAGE_COLORS.Seed;
   const acc=cropAccent(crop);
   const emoji=cropEmoji(crop);
@@ -2860,7 +2882,7 @@ function NewCropCard({crop,onTap,onWater,onFeed,sortMode}) {
         </div>
         {/* Quick action buttons */}
         <div style={{display:"flex",gap:5,flexShrink:0}}>
-          <button onClick={e=>{e.stopPropagation();onWater();}} aria-label="Log water" style={{width:34,height:34,borderRadius:"10px",background:"rgba(59,130,246,0.15)",border:"1px solid rgba(59,130,246,0.25)",display:"flex",alignItems:"center",justifyContent:"center",cursor:"pointer",fontSize:"1rem"}}>💧</button>
+          <button onClick={async e=>{e.stopPropagation();if(watering)return;setWatering(true);try{await onWater();}finally{setWatering(false);}}} disabled={watering} aria-label="Log water" style={{width:34,height:34,borderRadius:"10px",background:"rgba(59,130,246,0.15)",border:"1px solid rgba(59,130,246,0.25)",display:"flex",alignItems:"center",justifyContent:"center",cursor:watering?"default":"pointer",opacity:watering?0.5:1,fontSize:"1rem"}}>💧</button>
           <button onClick={e=>{e.stopPropagation();onFeed();}} aria-label="Log feed" style={{width:34,height:34,borderRadius:"10px",background:"rgba(245,158,11,0.15)",border:"1px solid rgba(245,158,11,0.25)",display:"flex",alignItems:"center",justifyContent:"center",cursor:"pointer",fontSize:"1rem"}}>🌿</button>
         </div>
       </div>
@@ -3053,6 +3075,7 @@ function LocationPanel({show,location,crops,nutrients,onClose,onCropTap,onAddCro
 
 // ── Dashboard Location Card ────────────────────────────────────
 function LocCard({loc,crops,sort,onLocClick,onCropClick,onWaterCrop,onFeedCrop}) {
+  const [wateringId,setWateringId]=useState(null); // per-crop in-flight guard against double-tap
   const locCrops=crops.filter(c=>!c.archived&&c.location===loc);
   if(!locCrops.length) return null;
   const alerts=locCrops.filter(c=>{const s=c.feedSchedules||{};const fl=c.feedLog||[];return Object.entries(s).some(([n,d])=>{const l=[...fl].reverse().find(f=>f.nutrient===n);return l&&daysAgo(l.date)>=scheduleDays(d);});}).length;
@@ -3140,7 +3163,7 @@ function LocCard({loc,crops,sort,onLocClick,onCropClick,onWaterCrop,onFeedCrop})
               </div>
               {/* Quick action buttons */}
               <div style={{display:"flex",gap:5,flexShrink:0}}>
-                <button onClick={e=>{e.stopPropagation();onWaterCrop(c.id);}} style={{width:34,height:34,borderRadius:"10px",background:"rgba(59,130,246,0.15)",border:"1px solid rgba(59,130,246,0.25)",display:"flex",alignItems:"center",justifyContent:"center",cursor:"pointer",fontSize:"1rem"}}>💧</button>
+                <button onClick={async e=>{e.stopPropagation();if(wateringId===c.id)return;setWateringId(c.id);try{await onWaterCrop(c.id);}finally{setWateringId(null);}}} disabled={wateringId===c.id} style={{width:34,height:34,borderRadius:"10px",background:"rgba(59,130,246,0.15)",border:"1px solid rgba(59,130,246,0.25)",display:"flex",alignItems:"center",justifyContent:"center",cursor:wateringId===c.id?"default":"pointer",opacity:wateringId===c.id?0.5:1,fontSize:"1rem"}}>💧</button>
                 <button onClick={e=>{e.stopPropagation();onFeedCrop(c);}} style={{width:34,height:34,borderRadius:"10px",background:"rgba(245,158,11,0.15)",border:"1px solid rgba(245,158,11,0.25)",display:"flex",alignItems:"center",justifyContent:"center",cursor:"pointer",fontSize:"1rem"}}>🌿</button>
               </div>
             </div>
@@ -4167,6 +4190,9 @@ function App() {
   const [user,setUser]=useState(null);
   const [authLoading,setAuthLoading]=useState(true);
   const [isPasswordReset,setIsPasswordReset]=useState(false);
+  // Surfaces a failed write so an optimistic "saved" state can't silently lie.
+  const [writeErr,setWriteErr]=useState("");
+  useEffect(()=>{ if(!writeErr) return; const t=setTimeout(()=>setWriteErr(""),3500); return()=>clearTimeout(t); },[writeErr]);
 
   // Check for existing session on mount - also handles email confirmation redirect
   useEffect(()=>{
@@ -4306,11 +4332,13 @@ function App() {
       const pastDays=Math.min(92,Math.ceil((new Date()-new Date(startDate+"T00:00:00"))/86400000));
       if(pastDays<=0) return;
       const url=`https://api.open-meteo.com/v1/forecast?latitude=${lat}&longitude=${lon}&daily=precipitation_sum&past_days=${pastDays}&forecast_days=1&timezone=auto&precipitation_unit=inch`;
-      rainSyncRef.current.lastFetch=Date.now();
       const res=await fetchWithTimeout(url,10000);
       if(!res.ok) return;
       const raw=await res.json();
       if(!raw?.daily?.time) return;
+      // Only start the 5-min throttle after a confirmed-good fetch, so a transient
+      // failure doesn't wedge retries for 5 minutes.
+      rainSyncRef.current.lastFetch=Date.now();
 
       const rainByDate={};
       raw.daily.time.forEach((date,i)=>{
@@ -4410,65 +4438,7 @@ function App() {
     try{
       const t=data.today;
       const fc=data.forecast||[];
-      const prompt=`You are a gardening assistant giving a brief weather recommendation for a home gardener in USDA Zone ${settings?.zone||"7a"}.
-
-The current local time is ${curHour}:00 (24-hour clock).
-
-Current conditions:
-- Temperature: High ${Math.round(t.high||0)}°F / Low ${Math.round(t.low||0)}°F
-- UV Index: ${Math.round(t.uvIndex||0)}
-- Rain chance today: ${t.precipProb||0}%
-- Humidity: ${Math.round(t.humidity||0)}%
-- Wind: ${Math.round(t.wind||0)} mph${t.windGusts?`, gusts ${Math.round(t.windGusts)} mph`:""}
-- Recent rainfall (last 24hrs): ${recentRainAmt}"
-- Hour-by-hour conditions today: ${(t.hours||[]).map(h=>`${h.hour}:00 ${Math.round(h.temp||0)}°F/${h.precip||0}% rain`).join(", ")}
-
-7-day forecast summary:
-${fc.slice(0,5).map((d,i)=>`Day ${i+1}: High ${Math.round(d.high||0)}°F, Low ${Math.round(d.low||0)}°F, ${d.precipProb||0}% rain chance`).join("\n")}
-
-The garden has both outdoor ground beds and container plants.
-
-Priority order for your recommendation:
-1. Frost risk (low < 35°F) — note it's worth protecting tender plants
-2. Rain today (≥40%), but only if it's still upcoming relative to the current time — note it may not be worth watering outdoor crops
-3. Extreme heat (≥90°F), but only if the hot part of the day hasn't already passed — note early watering and shade cloth could help
-4. High UV (≥8), same timing caveat — note leafy greens may appreciate some shade
-5. Extended dry stretch ahead — note extra watering may help
-6. All clear — briefly note conditions look good
-
-Use the current time and the hour-by-hour data to phrase things naturally relative to now — say "tonight" or "this evening" rather than defaulting to "today" if that's when something is actually expected, and don't warn about a heat/UV window that has already passed for the day.
-
-Give ONE concise recommendation (1-2 sentences max). Use gentle, non-prescriptive language — "consider," "might be worth," "may want to" — rather than direct commands like "skip" or "bring inside." Start with a relevant emoji. No bullet points.`;
-
-      const aiCtrl=new AbortController();
-      const aiTimer=setTimeout(()=>aiCtrl.abort(),12000);
-      let res;
-      try {
-        res=await fetch("https://api.anthropic.com/v1/messages",{
-          method:"POST",
-          headers:{"Content-Type":"application/json"},
-          body:JSON.stringify({
-            model:"claude-sonnet-4-20250514",
-            max_tokens:150,
-            messages:[{role:"user",content:prompt}]
-          }),
-          signal:aiCtrl.signal
-        });
-      } finally {
-        clearTimeout(aiTimer);
-      }
-      const json=await res.json();
-      const text=json?.content?.[0]?.text?.trim();
-      if(text){
-        setWeatherRec(text);
-      } else {
-        throw new Error('No text in response');
-      }
-    }catch(e){
-      console.warn("Weather rec failed, using fallback:",e);
-      // Fallback to hardcoded logic when API unavailable
-      const t=data.today;
-      const fc=data.forecast||[];
+      // Local recommendation logic (no external API call).
       const dryDays=(()=>{let d=0;for(const f of fc){if((f.precipProb||0)<30)d++;else break;}return d;})();
       const hours=t.hours||[];
       // Only look at hours from now onward — a condition that already passed today
@@ -4477,7 +4447,7 @@ Give ONE concise recommendation (1-2 sentences max). Use gentle, non-prescriptiv
       const upcomingRain=upcoming.filter(h=>(h.precip||0)>=40);
       const upcomingHeat=upcoming.filter(h=>(h.temp||0)>=90);
       let rec=null;
-      // Priority order matches the AI prompt above: frost > rain > heat > UV > dry spell > all-clear.
+      // Priority order: frost > rain > heat > UV > dry spell > all-clear.
       // Rain must be checked before heat — a hot day with a big storm coming should note the
       // storm, not suggest watering early into weather that's about to be soaked anyway.
       if(t.low<=35) rec=`🧊 Frost risk tonight (${Math.round(t.low)}°F) — might be worth bringing tender seedlings inside`;
@@ -4701,6 +4671,19 @@ Give ONE concise recommendation (1-2 sentences max). Use gentle, non-prescriptiv
 
   // ── Shared V1 import logic (used from Wizard and Settings) ───
   const runV1Import=async(data,gId,userId)=>{
+    // (a) Validate the payload BEFORE we delete anything — a malformed file must not
+    // wipe the user's garden and leave nothing to import.
+    if(!data||typeof data!=="object"||!Array.isArray(data.crops)){
+      alert("This doesn't look like a valid backup file — it has no crops list. Nothing was changed.");
+      return;
+    }
+    // (b) Save a recovery snapshot of the CURRENT garden before the destructive phase.
+    // Uses the same {savedAt,payload} shape + key that "Restore Auto-Snapshot" reads,
+    // so a failed/partial import can be rolled back from Settings.
+    try{
+      const preImportPayload={version:2,exportedAt:new Date().toISOString(),settings,locations,locationMeta,crops,todos,nutrients,cropNames,varieties,containerSizes};
+      localStorage.setItem(`garden:snapshot:${userId}`,JSON.stringify({savedAt:new Date().toISOString(),payload:preImportPayload}));
+    }catch(snapErr){console.warn("Pre-import snapshot failed:",snapErr);}
     const overlay=document.createElement("div");
     overlay.style.cssText="position:fixed;inset:0;z-index:9999;background:rgba(14,21,14,0.95);display:flex;flex-direction:column;align-items:center;justify-content:center;gap:16px;font-family:Figtree,sans-serif;";
     const titleEl=document.createElement("div");
@@ -4819,8 +4802,8 @@ Give ONE concise recommendation (1-2 sentences max). Use gentle, non-prescriptiv
       setTimeout(()=>{document.body.removeChild(overlay);window.location.reload();},1200);
     }catch(err){
       console.error("V1 import error:",err);
-      document.body.removeChild(overlay);
-      alert("Import failed: "+err.message);
+      if(overlay.parentNode) document.body.removeChild(overlay);
+      alert("Import failed: "+err.message+"\n\nYour previous data may have been partially cleared. A snapshot of your garden was saved just before this import — you can recover it from Settings → Restore Auto-Snapshot.");
     }
   };
 
@@ -4938,7 +4921,8 @@ Give ONE concise recommendation (1-2 sentences max). Use gentle, non-prescriptiv
   };
 
   const addNote=async(id,text,auto=false)=>{
-    const row=await db2.addNote(id,ts(),text,auto);
+    const row=await db2.addNote(id,ts(),text,auto).catch(()=>null);
+    if(!row){setWriteErr("Couldn't save note — check your connection.");return;}
     const e={date:row?.date||ts(),text,auto:auto||false,_id:row?.id};
     setCrops(cs=>cs.map(c=>c.id===id?{...c,notes:[...(c.notes||[]),e]}:c));
     setSelCrop(p=>p?.id===id?{...p,notes:[...(p.notes||[]),e]}:p);
@@ -4957,7 +4941,8 @@ Give ONE concise recommendation (1-2 sentences max). Use gentle, non-prescriptiv
     setSelCrop(p=>!p||p.id!==cropId?p:{...p,notes:p.notes.filter(flt)});
   };
   const logHarvest=async(id,obj)=>{
-    const row=await db2.addHarvest(id,obj.date||ts(),obj.amount,obj.unit,obj.note||null);
+    const row=await db2.addHarvest(id,obj.date||ts(),obj.amount,obj.unit,obj.note||null).catch(()=>null);
+    if(!row){setWriteErr("Couldn't save harvest — check your connection.");return;}
     const e={...(row?{_id:row.id,date:row.date,amount:row.amount,unit:row.unit,note:row.note}:obj)};
     setCrops(cs=>cs.map(c=>c.id===id?{...c,harvests:[...(c.harvests||[]),e]}:c));
     setSelCrop(p=>p?.id===id?{...p,harvests:[...(p.harvests||[]),e]}:p);
@@ -4982,7 +4967,8 @@ Give ONE concise recommendation (1-2 sentences max). Use gentle, non-prescriptiv
     setCrops(cs=>cs.map(c=>c.id===id?{...c,archived:false,stage}:c));
   };
   const logFeed=async(id,nutrient,qty,water,intervalDays,date)=>{
-    const row=await db2.addFeed(id,date||ts(),nutrient,qty||null,water||null);
+    const row=await db2.addFeed(id,date||ts(),nutrient,qty||null,water||null).catch(()=>null);
+    if(!row){setWriteErr("Couldn't log feeding — check your connection.");return;}
     const entry={date:row?.date||date||ts(),nutrient,qty:qty||null,water:water||null,_id:row?.id};
     if(intervalDays){
       const qtyParts=qty?qty.split(" "):["",""];const waterParts=water?water.split(" "):["",""];
@@ -5016,33 +5002,36 @@ Give ONE concise recommendation (1-2 sentences max). Use gentle, non-prescriptiv
     setSelCrop(p=>p?.id===cropId?{...p,waterLog:(p.waterLog||[]).filter(flt)}:p);
   };
   const waterCrop=async(id)=>{
-    const row=await db2.addWater(id,ts(),'manual');
+    const row=await db2.addWater(id,ts(),'manual').catch(()=>null);
+    if(!row){setWriteErr("Couldn't log watering — check your connection.");return;}
     const entry={date:row?.date||ts(),_id:row?.id};
     setCrops(cs=>cs.map(c=>c.id===id?{...c,waterLog:[...(c.waterLog||[]),entry]}:c));
     setSelCrop(p=>p?.id===id?{...p,waterLog:[...(p.waterLog||[]),entry]}:p);
   };
   const waterAll=async(ids)=>{
     const now=ts();
-    const rows=await Promise.all(ids.map(id=>db2.addWater(id,now,'manual')));
+    const settled=await Promise.allSettled(ids.map(id=>db2.addWater(id,now,'manual')));
+    const rows=settled.map(r=>r.status==='fulfilled'?r.value:null);
     const idToRow={};ids.forEach((id,i)=>{idToRow[id]=rows[i];});
     const addEntry=c=>ids.includes(c.id)?{...c,waterLog:[...(c.waterLog||[]),{date:idToRow[c.id]?.date||now,_id:idToRow[c.id]?.id}]}:c;
     setCrops(cs=>cs.map(addEntry));
     setSelCrop(p=>p?addEntry(p):p);
   };
   const markAllDone=async(ids,finalNote)=>{
-    await Promise.all(ids.map(id=>db2.updateCrop(id,{archived:true,stage:"Done",finalNote:finalNote||null})));
+    await Promise.allSettled(ids.map(id=>db2.updateCrop(id,{archived:true,stage:"Done",finalNote:finalNote||null})));
     setCrops(cs=>cs.map(c=>ids.includes(c.id)?{...c,archived:true,stage:"Done",finalNote:finalNote||null}:c));
     setSelCrop(p=>p&&ids.includes(p.id)?null:p);
   };
   const feedAll=async(ids,nutrient,qty,water,date,schedDays,schedMeta)=>{
     const d=date||ts();
-    const rows=await Promise.all(ids.map(id=>db2.addFeed(id,d,nutrient,qty||null,water||null)));
+    const settled=await Promise.allSettled(ids.map(id=>db2.addFeed(id,d,nutrient,qty||null,water||null)));
+    const rows=settled.map(r=>r.status==='fulfilled'?r.value:null);
     const idToRow={};ids.forEach((id,i)=>{idToRow[id]=rows[i];});
     // If a repeat schedule was requested, apply it to every selected crop
     let sched=null;
     if(schedDays&&Number(schedDays)>0){
       sched={days:Number(schedDays),qty:schedMeta?.qty||"",unit:schedMeta?.unit||"tbsp",water:schedMeta?.water||"",waterUnit:schedMeta?.waterUnit||"gal"};
-      await Promise.all(ids.map(id=>db2.upsertFeedSchedule(id,nutrient,sched)));
+      await Promise.allSettled(ids.map(id=>db2.upsertFeedSchedule(id,nutrient,sched)));
     }
     const addEntry=c=>{
       if(!ids.includes(c.id)) return c;
@@ -5075,7 +5064,7 @@ Give ONE concise recommendation (1-2 sentences max). Use gentle, non-prescriptiv
   };
   const transplantAll=async(ids,toLoc,date,inContainer,containerSize)=>{
     const locId=gardenId?await db2.getLocationId(gardenId,toLoc):null;
-    await Promise.all(ids.map(async id=>{
+    await Promise.allSettled(ids.map(async id=>{
       const crop=crops.find(c=>c.id===id);
       const samePlace=toLoc===crop?.location;
       const noteText=samePlace
@@ -5204,6 +5193,7 @@ Give ONE concise recommendation (1-2 sentences max). Use gentle, non-prescriptiv
 
   return(
     <div style={{width:"100%",height:"100%",background:C.bg,color:"white",display:"flex",flexDirection:"column",overflow:"hidden",position:"fixed",top:0,left:0,right:0,bottom:0}}>
+      {writeErr&&<div style={{position:"absolute",top:"calc(env(safe-area-inset-top,0px) + 12px)",left:"50%",transform:"translateX(-50%)",zIndex:600,background:"rgba(239,68,68,0.95)",color:"white",fontSize:"12px",fontWeight:600,padding:"9px 16px",borderRadius:"20px",maxWidth:"90%",textAlign:"center",boxShadow:"0 4px 16px rgba(239,68,68,0.4)"}}>{writeErr}</div>}
       {/* ── Fixed header ── */}
       <div style={{flexShrink:0,padding:"max(54px,calc(var(--sat, env(safe-area-inset-top, 50px)) + 16px)) 18px 12px",background:C.bg}}>
         <div style={{display:"flex",justifyContent:"space-between",alignItems:"flex-start"}}>
@@ -5301,21 +5291,12 @@ Give ONE concise recommendation (1-2 sentences max). Use gentle, non-prescriptiv
                 const l=[...fl].reverse().find(f=>f.nutrient===n);
                 const days=l?daysAgo(l.date):null;
                 const freq=scheduleDays(d);
-                if(days!==null&&days>=freq) alertItems.push({icon:"🌿",text:`${c.variety||c.name} — ${n} overdue`,sub:`${days-freq+1}d overdue`,urgency:0,nav:"todo"});
+                if(days!==null&&days>=freq) alertItems.push({icon:"🌿",text:`${c.variety||c.name} — ${n} overdue`,sub:`${days-freq}d overdue`,urgency:0,nav:"todo"});
               });
             });
-            // Succession sowing overdue/due
-            const seenSuccA=new Set();
-            active.forEach(c=>{
-              if(!c.successionDays||!c.seedDate) return;
-              const gk=`${c.name}::${c.variety}`;
-              if(seenSuccA.has(gk)) return;
-              seenSuccA.add(gk);
-              const allSame=active.filter(x=>x.name===c.name&&x.variety===c.variety&&x.seedDate);
-              const latest=allSame.map(x=>x.seedDate).sort().pop()||c.seedDate;
-              const next=succDate(latest,c.successionDays);
-              const diff=daysUntil(next);
-              if(diff!==null&&diff<=0) alertItems.push({icon:"🌱",text:`Sow ${c.variety||c.name}`,sub:diff<0?`${Math.abs(diff)}d overdue`:"Due today",urgency:0,nav:"todo"});
+            // Succession sowing overdue/due — single shared computation, see computeSuccessionAlerts.
+            computeSuccessionAlerts(crops).forEach(({crop,diff})=>{
+              if(diff<=0) alertItems.push({icon:"🌱",text:`Sow ${crop.variety||crop.name}`,sub:diff<0?`${Math.abs(diff)}d overdue`:"Due today",urgency:0,nav:"todo"});
             });
             // Todos overdue
             todos.filter(t=>!t.done&&t.due&&daysUntil(t.due)<=0).forEach(t=>{
@@ -5712,9 +5693,11 @@ Give ONE concise recommendation (1-2 sentences max). Use gentle, non-prescriptiv
       <ArchivedCropsSheet show={!!showArchivedYear} year={showArchivedYear} crops={crops} onRestore={c=>setConfirmRestore(c)} onDeleteCrop={c=>setConfirmDeleteArchived(c)} onClose={()=>setShowArchivedYear(null)}/>
 
       {/* App-level sheets — outside panel stacking contexts, always above nav */}
-      <DarkConfirmSheet show={!!confirmDeleteSucc} onClose={()=>setConfirmDeleteSucc(null)} title="Remove succession schedule?" message={confirmDeleteSucc?`This will turn off succession sowing for ${confirmDeleteSucc.crop.name}${confirmDeleteSucc.crop.variety?` · ${confirmDeleteSucc.crop.variety}`:""}. The existing crop will not be affected.`:""} confirmLabel="Remove Schedule" danger onConfirm={()=>{
+      <DarkConfirmSheet show={!!confirmDeleteSucc} onClose={()=>setConfirmDeleteSucc(null)} title="Remove succession schedule?" message={confirmDeleteSucc?`This will turn off succession sowing for ${confirmDeleteSucc.crop.name}${confirmDeleteSucc.crop.variety?` · ${confirmDeleteSucc.crop.variety}`:""}. The existing crop will not be affected.`:""} confirmLabel="Remove Schedule" danger onConfirm={async()=>{
         if(confirmDeleteSucc){
           const {name,variety}=confirmDeleteSucc.crop;
+          const targets=crops.filter(c=>c.name===name&&c.variety===variety&&c.successionDays!=null);
+          await Promise.allSettled(targets.map(c=>db2.updateCrop(c.id,{successionDays:null})));
           setCrops(cs=>cs.map(c=>c.name===name&&c.variety===variety?{...c,successionDays:null}:c));
           setConfirmDeleteSucc(null);
         }
@@ -5788,15 +5771,28 @@ Give ONE concise recommendation (1-2 sentences max). Use gentle, non-prescriptiv
       })()}
       <SettingsPanel show={view==="settings"} settings={settings} locations={locations} locationMeta={locationMeta} crops={crops}
         user={user} syncing={syncing} onDirtyChange={setSettingsDirty}
-        onSave={async(s,locs,locMeta)=>{
+        onSave={async(s,locs,locMeta,renames={})=>{
+          // A renamed location's OLD name would otherwise look like a removal — but its
+          // crops must move to the new name, not be orphaned.
+          const renameEntries=Object.entries(renames||{}).filter(([o,n])=>o!==n);
           // Update garden settings directly
           if(gardenId){
             await db2.updateGarden(gardenId,{name:s.gardenName,zone:s.zone,zip:s.zip});
+            // Rename each location IN PLACE (keeps the row id, so crops' location_id
+            // stays valid) and bulk-migrate crop location_name. This must run before the
+            // reconcile loop below, whose delete-by-name then no-ops on the old name.
+            for(const [oldName,newName] of renameEntries){
+              await db2.renameLocation(gardenId,oldName,newName);
+            }
             // Sync locations
-            const toAdd=locs.filter(l=>!locations.includes(l));
             const toRemove=locations.filter(l=>!locs.includes(l));
             for(let i=0;i<locs.length;i++) await db2.upsertLocation(gardenId,locs[i],(locMeta[locs[i]]?.outdoor)!==false,i);
             for(const l of toRemove) await db2.deleteLocation(gardenId,l);
+          }
+          // Re-point crops in local state so renamed locations keep their crops immediately.
+          if(renameEntries.length){
+            const rmap=Object.fromEntries(renameEntries);
+            setCrops(cs=>cs.map(c=>rmap[c.location]?{...c,location:rmap[c.location]}:c));
           }
           setSettings(p=>({...p,...s}));setLocations(locs);setLocationMeta(locMeta);setView("dashboard");
         }}
