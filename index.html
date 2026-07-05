@@ -4387,13 +4387,19 @@ function App() {
   };
 
   // Generate AI weather recommendation
+  // Maps an hour (0-23) to a natural time-of-day phrase for weather advisories
+  const timeOfDayLabel=h=>h<6?"overnight":h<12?"this morning":h<17?"this afternoon":h<21?"this evening":"tonight";
+
   const generateWeatherRec=async(data,recentRainAmt)=>{
     if(!data?.today) return;
     setWeatherRecLoading(true);
+    const curHour=new Date().getHours();
     try{
       const t=data.today;
       const fc=data.forecast||[];
       const prompt=`You are a gardening assistant giving a brief weather recommendation for a home gardener in USDA Zone ${settings?.zone||"7a"}.
+
+The current local time is ${curHour}:00 (24-hour clock).
 
 Current conditions:
 - Temperature: High ${Math.round(t.high||0)}°F / Low ${Math.round(t.low||0)}°F
@@ -4402,6 +4408,7 @@ Current conditions:
 - Humidity: ${Math.round(t.humidity||0)}%
 - Wind: ${Math.round(t.wind||0)} mph${t.windGusts?`, gusts ${Math.round(t.windGusts)} mph`:""}
 - Recent rainfall (last 24hrs): ${recentRainAmt}"
+- Hour-by-hour conditions today: ${(t.hours||[]).map(h=>`${h.hour}:00 ${Math.round(h.temp||0)}°F/${h.precip||0}% rain`).join(", ")}
 
 7-day forecast summary:
 ${fc.slice(0,5).map((d,i)=>`Day ${i+1}: High ${Math.round(d.high||0)}°F, Low ${Math.round(d.low||0)}°F, ${d.precipProb||0}% rain chance`).join("\n")}
@@ -4409,14 +4416,16 @@ ${fc.slice(0,5).map((d,i)=>`Day ${i+1}: High ${Math.round(d.high||0)}°F, Low ${
 The garden has both outdoor ground beds and container plants.
 
 Priority order for your recommendation:
-1. Frost risk (low < 35°F) — warn to protect plants
-2. Rain today (≥40%) — suggest skipping watering outdoor crops
-3. Extreme heat (≥90°F) — suggest watering early, shade cloth
-4. High UV (≥8) — suggest shade cloth for leafy greens
-5. Extended dry stretch ahead — suggest extra watering
-6. All clear — say conditions look good briefly
+1. Frost risk (low < 35°F) — note it's worth protecting tender plants
+2. Rain today (≥40%), but only if it's still upcoming relative to the current time — note it may not be worth watering outdoor crops
+3. Extreme heat (≥90°F), but only if the hot part of the day hasn't already passed — note early watering and shade cloth could help
+4. High UV (≥8), same timing caveat — note leafy greens may appreciate some shade
+5. Extended dry stretch ahead — note extra watering may help
+6. All clear — briefly note conditions look good
 
-Give ONE concise actionable recommendation (1-2 sentences max). Start with a relevant emoji. Be specific. No bullet points.`;
+Use the current time and the hour-by-hour data to phrase things naturally relative to now — say "tonight" or "this evening" rather than defaulting to "today" if that's when something is actually expected, and don't warn about a heat/UV window that has already passed for the day.
+
+Give ONE concise recommendation (1-2 sentences max). Use gentle, non-prescriptive language — "consider," "might be worth," "may want to" — rather than direct commands like "skip" or "bring inside." Start with a relevant emoji. No bullet points.`;
 
       const aiCtrl=new AbortController();
       const aiTimer=setTimeout(()=>aiCtrl.abort(),12000);
@@ -4448,15 +4457,24 @@ Give ONE concise actionable recommendation (1-2 sentences max). Start with a rel
       const t=data.today;
       const fc=data.forecast||[];
       const dryDays=(()=>{let d=0;for(const f of fc){if((f.precipProb||0)<30)d++;else break;}return d;})();
+      const hours=t.hours||[];
+      // Only look at hours from now onward — a condition that already passed today
+      // shouldn't generate advice framed as if it's still coming.
+      const upcoming=hours.filter(h=>h.hour>=curHour);
+      const upcomingRain=upcoming.filter(h=>(h.precip||0)>=40);
+      const upcomingHeat=upcoming.filter(h=>(h.temp||0)>=90);
       let rec=null;
-      if(t.low<=35) rec=`🧊 Frost risk tonight (${Math.round(t.low)}°F) — bring tender seedlings inside`;
-      else if(t.high>=90&&t.uvIndex>=7) rec=`🌡 Heat & high UV today (${Math.round(t.high)}°F, UV ${Math.round(t.uvIndex)}) — consider shade cloth for leafy greens`;
-      else if(t.high>=90) rec=`🌡 Hot day ahead (${Math.round(t.high)}°F) — water early, avoid midday stress`;
-      else if(t.uvIndex>=8) rec=`☀️ High UV today (UV ${Math.round(t.uvIndex)}) — leafy greens may need shade`;
-      else if(t.precipProb>=40) rec=`🌧 Rain expected today (${t.precipProb}%) — skip watering outdoor crops`;
-      else if(recentRainAmt>=0.25) rec=`🌧 Recent rainfall (${recentRainAmt}") — outdoor crops are likely covered`;
-      else if(dryDays>=5) rec=`🌵 Dry stretch ahead (${dryDays} days) — outdoor crops will need manual watering`;
-      else rec=`✅ No weather alerts — conditions look good today`;
+      // Priority order matches the AI prompt above: frost > rain > heat > UV > dry spell > all-clear.
+      // Rain must be checked before heat — a hot day with a big storm coming should note the
+      // storm, not suggest watering early into weather that's about to be soaked anyway.
+      if(t.low<=35) rec=`🧊 Frost risk tonight (${Math.round(t.low)}°F) — might be worth bringing tender seedlings inside`;
+      else if(upcomingRain.length>0) rec=`🌧 Rain possible ${timeOfDayLabel(upcomingRain[0].hour)} (${upcomingRain[0].precip}%) — may not be worth watering outdoor crops`;
+      else if(upcomingHeat.length>0&&t.uvIndex>=7) rec=`🌡 Heat & high UV ${timeOfDayLabel(upcoming[0]?.hour??curHour)} (${Math.round(t.high)}°F, UV ${Math.round(t.uvIndex)}) — shade cloth could help leafy greens`;
+      else if(upcomingHeat.length>0) rec=`🌡 Warm ${timeOfDayLabel(upcomingHeat[0].hour)} (${Math.round(t.high)}°F) — consider watering early and avoiding midday stress`;
+      else if(curHour<18&&t.uvIndex>=8) rec=`☀️ High UV ${timeOfDayLabel(curHour)} (UV ${Math.round(t.uvIndex)}) — leafy greens may appreciate some shade`;
+      else if(recentRainAmt>=0.25) rec=`🌧 Recent rainfall (${recentRainAmt}") — outdoor crops are likely already covered`;
+      else if(dryDays>=5) rec=`🌵 Dry stretch ahead (${dryDays} days) — outdoor crops may need some manual watering`;
+      else rec=`✅ No weather concerns — conditions look good`;
       setWeatherRec(rec);}
     finally{setWeatherRecLoading(false);}
   };
@@ -4588,13 +4606,21 @@ Give ONE concise actionable recommendation (1-2 sentences max). Start with a rel
 
   useEffect(()=>{ if(settings?.zip) loadWeather(settings.zip); },[settings?.zip]);
 
-  // Re-fetch weather when app comes back into focus (e.g. switching back from another app)
+  // Re-fetch weather when app comes back into focus (e.g. switching back from another app),
+  // and periodically while the app stays open — otherwise a long continuous session could
+  // sit on an hours-old forecast with no trigger to refresh it.
   useEffect(()=>{
     if(!settings?.zip) return;
     const onFocus=()=>loadWeather(settings.zip);
+    const onVisible=()=>{if(document.visibilityState==="visible") loadWeather(settings.zip);};
     window.addEventListener("focus",onFocus);
-    document.addEventListener("visibilitychange",()=>{if(document.visibilityState==="visible") loadWeather(settings.zip);});
-    return()=>window.removeEventListener("focus",onFocus);
+    document.addEventListener("visibilitychange",onVisible);
+    const refreshTimer=setInterval(()=>loadWeather(settings.zip),30*60*1000); // every 30 min
+    return()=>{
+      window.removeEventListener("focus",onFocus);
+      document.removeEventListener("visibilitychange",onVisible);
+      clearInterval(refreshTimer);
+    };
   },[settings?.zip]);
 
   const [view,setView]         = useState("dashboard");
