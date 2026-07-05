@@ -237,6 +237,19 @@ const db2 = {
     const {data} = await sb.from('water_log').insert({crop_id:cropId,date,source,amount,unit,note}).select().single();
     return data;
   },
+  // Rain entries specifically get an upsert against a unique (crop_id, date) index
+  // scoped to source='rain' (see the one-time SQL migration). This means if two
+  // devices/tabs both try to log the same day's rain around the same time, the
+  // second write is safely ignored by the database instead of creating a duplicate
+  // row — the in-memory "already synced" guards can't catch that on their own since
+  // separate app instances don't share state.
+  async addRainWater(cropId, date, amount, note) {
+    const {data} = await sb.from('water_log')
+      .upsert({crop_id:cropId,date,source:'rain',amount,unit:'in',note},{onConflict:'crop_id,date',ignoreDuplicates:true})
+      .select()
+      .maybeSingle();
+    return data; // null if this exact date was already logged (safely skipped, not an error)
+  },
   async updateWater(id, updates) {
     await sb.from('water_log').update(updates).eq('id',id);
   },
@@ -4340,10 +4353,10 @@ function App() {
         if(newEntries.length){
           const written=[];
           for(const e of newEntries){
-            const row=await db2.addWater(c.id,e.date,'rain',e.amount,'in',e.note);
-            written.push({...e,_id:row?.id});
+            const row=await db2.addRainWater(c.id,e.date,e.amount,e.note);
+            if(row) written.push({...e,_id:row.id}); // null row = another device already logged this date, skip
           }
-          additions[c.id]=written;
+          if(written.length) additions[c.id]=written;
         }
         if(revEntries.length){
           for(const r of revEntries){
@@ -4598,7 +4611,16 @@ Give ONE concise recommendation (1-2 sentences max). Use gentle, non-prescriptiv
       setWeatherData({today,forecast});
       // Generate AI weather recommendation
       const outdoorCrop=crops.find(c=>!c.archived&&locationMeta[c.location]?.outdoor);
-      const recentRain=outdoorCrop?(outdoorCrop.waterLog||[]).filter(w=>w.auto&&w.source==="rain"&&daysAgo(w.date)<=1).reduce((s,r)=>s+(r.amount||0),0):0;
+      // "Recent rainfall" means today's rain specifically — not today+yesterday summed together,
+      // which overstates things by conflating two separate rain events into one number.
+      // Also dedupe by calendar date defensively in case a duplicate entry ever slips through,
+      // so a double-logged day doesn't silently double the reported amount.
+      const todaysRainByDate={};
+      (outdoorCrop?.waterLog||[]).filter(w=>w.auto&&w.source==="rain"&&daysAgo(w.date)===0).forEach(w=>{
+        const day=w.date?.slice(0,10);
+        if(day) todaysRainByDate[day]=Math.max(todaysRainByDate[day]||0,w.amount||0);
+      });
+      const recentRain=Object.values(todaysRainByDate).reduce((s,a)=>s+a,0);
       generateWeatherRec({today,forecast},Math.round(recentRain*100)/100);
     }catch(e){setWeatherError("Weather fetch failed");}
     setWeatherLoading(false);
