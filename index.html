@@ -2184,7 +2184,7 @@ function CropDetailPanel({show,crop,allCrops,locations,nutrients,onClose,onEdit,
       <FeedLogSheet show={showFeed} crop={crop} nutrients={nutrients} onClose={()=>setShowFeed(false)} onAddFeed={onAddFeed} onUpdateSchedule={onUpdateSchedule} onAddNutrient={onAddNutrient}/>
 
       {/* Harvest sheet */}
-      <HarvestSheet show={showHarvest} onClose={()=>setShowHarvest(false)} onLog={(h)=>{onLogHarvest(crop.id,h);showToast("Harvest logged!");setShowHarvest(false);}}/>
+      <HarvestSheet show={showHarvest} onClose={()=>setShowHarvest(false)} onLog={async(h)=>{await onLogHarvest(crop.id,h);showToast("Harvest logged!");}}/>
 
       {/* Transplant sheet */}
       <TransplantSheet show={showTransplant} crop={crop} locations={locations} onClose={()=>setShowTransplant(false)} onTransplant={onTransplant}/>
@@ -2197,8 +2197,21 @@ function HarvestSheet({show,onClose,onLog}) {
   const [amount,setAmount]=useState("");
   const [unit,setUnit]=useState("g");
   const [note,setNote]=useState("");
+  // Guards double-tap and keeps the sheet open (so the bottom-nav FAB sitting behind it
+  // can't catch a stray second tap) until the write actually settles.
+  const [saving,setSaving]=useState(false);
   const HUNITS=["g","oz","lb","kg","count","bundle","ml","L"];
-  useEffect(()=>{if(!show){setAmount("");setNote("");}}, [show]);
+  useEffect(()=>{if(!show){setAmount("");setNote("");setSaving(false);}}, [show]);
+  const handleSave=async()=>{
+    if(saving||(!amount&&!note))return;
+    setSaving(true);
+    try{
+      await onLog({amount:amount?Number(amount):null,unit,note:note||null,date:new Date().toISOString()});
+      setAmount("");setNote("");onClose();
+    } finally {
+      setSaving(false);
+    }
+  };
   return(
     <DarkSheet show={show} onClose={onClose} title="Log Harvest">
       <div style={{display:"flex",flexDirection:"column",gap:12,paddingTop:4}}>
@@ -2207,7 +2220,7 @@ function HarvestSheet({show,onClose,onLog}) {
           <select value={unit} onChange={e=>setUnit(e.target.value)} style={{background:"rgba(255,255,255,0.1)",border:"1.5px solid rgba(255,255,255,0.12)",borderRadius:"10px",padding:"11px 12px",fontSize:"0.88rem",color:"white",outline:"none"}}>{HUNITS.map(u=><option key={u} style={{background:"#182218"}}>{u}</option>)}</select>
         </div>
         <input value={note} onChange={e=>setNote(e.target.value)} placeholder="Notes (optional)" style={{background:"rgba(255,255,255,0.07)",border:"1.5px solid rgba(255,255,255,0.12)",borderRadius:"10px",padding:"11px 14px",fontSize:"0.95rem",color:"white",outline:"none"}}/>
-        <button onClick={()=>{if(!amount&&!note)return;onLog({amount:amount?Number(amount):null,unit,note:note||null,date:new Date().toISOString()});setAmount("");setNote("");onClose();}} disabled={!amount&&!note} style={{background:(!amount&&!note)?"rgba(255,255,255,0.06)":"#8b5cf6",color:(!amount&&!note)?"rgba(232,245,233,0.25)":"white",border:"none",borderRadius:"12px",padding:"14px",fontSize:"0.92rem",fontWeight:700,cursor:(!amount&&!note)?"not-allowed":"pointer"}}>Save Harvest</button>
+        <button onClick={handleSave} disabled={saving||(!amount&&!note)} style={{background:(saving||(!amount&&!note))?"rgba(255,255,255,0.06)":"#8b5cf6",color:(saving||(!amount&&!note))?"rgba(232,245,233,0.25)":"white",border:"none",borderRadius:"12px",padding:"14px",fontSize:"0.92rem",fontWeight:700,cursor:(saving||(!amount&&!note))?"not-allowed":"pointer"}}>{saving?"Saving…":"Save Harvest"}</button>
       </div>
     </DarkSheet>
   );
@@ -2225,6 +2238,10 @@ function FeedLogSheet({show,crop,nutrients,onClose,onAddFeed,onUpdateSchedule,on
   const [askInterval,setAskInterval]=useState(false);
   const [intervalDays,setIntervalDays]=useState("");
   const [saved,setSaved]=useState(false);
+  // Guards all three save paths below against double-tap; stays true through the
+  // post-save "✓ Saved!" window so a stray second tap can't slip through to the
+  // bottom-nav FAB once the sheet closes.
+  const [saving,setSaving]=useState(false);
   const [feedDate,setFeedDate]=useState(todayStr());
   const [feedTime,setFeedTime]=useState(()=>{const n=new Date();return`${String(n.getHours()).padStart(2,"0")}:${String(n.getMinutes()).padStart(2,"0")}`;});
   const getFeedDate=()=>{if(feedDate&&feedTime){const d=new Date(`${feedDate}T${feedTime}:00`);return isNaN(d)?ts():d.toISOString();}return ts();};
@@ -2241,31 +2258,42 @@ function FeedLogSheet({show,crop,nutrients,onClose,onAddFeed,onUpdateSchedule,on
   const filtered=input.trim()?ranked.filter(n=>n.toLowerCase().includes(input.toLowerCase())):ranked;
   const reset=()=>{
     const n=new Date();
-    setInput("");setQty("");setIsLiquid(false);setWaterQty("");setAskInterval(false);setIntervalDays("");setSaved(false);
+    setInput("");setQty("");setIsLiquid(false);setWaterQty("");setAskInterval(false);setIntervalDays("");setSaved(false);setSaving(false);
     setFeedDate(todayStr());
     setFeedTime(`${String(n.getHours()).padStart(2,"0")}:${String(n.getMinutes()).padStart(2,"0")}`);
   };
   useEffect(()=>{if(!show)reset();},[show]);
   const iStyle={background:"rgba(255,255,255,0.07)",border:"1.5px solid rgba(255,255,255,0.12)",borderRadius:"10px",padding:"11px 14px",fontSize:"16px",color:"white",outline:"none"};
   const selectN=n=>{setInput(n);setShowDrop(false);};
-  const handleSave=()=>{
-    if(!input.trim())return;
+  const handleSave=async()=>{
+    if(saving||!input.trim())return;
     const name=titleCase(input.trim());
     const qtyStr=qty?`${qty} ${unit}`:null;
     const waterStr=(isLiquid&&waterQty)?`${waterQty} ${waterUnit}`:null;
     if(!schedules[name]){setAskInterval(true);return;}
-    onAddFeed(crop.id,name,qtyStr,waterStr,null,getFeedDate());
-    if(onAddNutrient)onAddNutrient(name);
-    setSaved(true);setTimeout(()=>{reset();onClose();},800);
+    setSaving(true);
+    try{
+      await onAddFeed(crop.id,name,qtyStr,waterStr,null,getFeedDate());
+      if(onAddNutrient)onAddNutrient(name);
+      setSaved(true);setTimeout(()=>{reset();onClose();},800);
+    }catch(e){
+      setSaving(false);
+    }
   };
-  const handleSaveWithInterval=()=>{
+  const handleSaveWithInterval=async()=>{
+    if(saving)return;
     const name=titleCase(input.trim());
     const qtyStr=qty?`${qty} ${unit}`:null;
     const waterStr=(isLiquid&&waterQty)?`${waterQty} ${waterUnit}`:null;
-    onAddFeed(crop.id,name,qtyStr,waterStr,null,getFeedDate());
-    if(intervalDays&&Number(intervalDays)>0)onUpdateSchedule(crop.id,name,{days:Number(intervalDays),qty:qty||"",unit,water:waterQty||"",waterUnit});
-    if(onAddNutrient)onAddNutrient(name);
-    setSaved(true);setTimeout(()=>{reset();onClose();},800);
+    setSaving(true);
+    try{
+      await onAddFeed(crop.id,name,qtyStr,waterStr,null,getFeedDate());
+      if(intervalDays&&Number(intervalDays)>0)onUpdateSchedule(crop.id,name,{days:Number(intervalDays),qty:qty||"",unit,water:waterQty||"",waterUnit});
+      if(onAddNutrient)onAddNutrient(name);
+      setSaved(true);setTimeout(()=>{reset();onClose();},800);
+    }catch(e){
+      setSaving(false);
+    }
   };
   if(askInterval) return(
     <DarkSheet show={show} onClose={()=>{setAskInterval(false);reset();onClose();}} title="Set feeding schedule?">
@@ -2275,8 +2303,8 @@ function FeedLogSheet({show,crop,nutrients,onClose,onAddFeed,onUpdateSchedule,on
           <div style={{fontSize:"0.72rem",fontWeight:600,color:"rgba(232,245,233,0.45)",marginBottom:6,textTransform:"uppercase",letterSpacing:"0.08em"}}>Feed every (days)</div>
           <input type="number" value={intervalDays} onChange={e=>setIntervalDays(e.target.value)} placeholder="e.g. 7" style={{...iStyle,width:"100%"}}/>
         </div>
-        <button onClick={handleSaveWithInterval} disabled={!intervalDays} style={{background:!intervalDays?"rgba(255,255,255,0.06)":C.green,color:!intervalDays?"rgba(232,245,233,0.25)":"white",border:"none",borderRadius:"12px",padding:"14px",fontSize:"0.92rem",fontWeight:700,cursor:intervalDays?"pointer":"not-allowed"}}>Set Schedule & Save</button>
-        <button onClick={()=>{const name=titleCase(input.trim());const qtyStr=qty?`${qty} ${unit}`:null;const waterStr=(isLiquid&&waterQty)?`${waterQty} ${waterUnit}`:null;onAddFeed(crop.id,name,qtyStr,waterStr,null,getFeedDate());if(onAddNutrient)onAddNutrient(name);reset();onClose();}} style={{background:"rgba(255,255,255,0.06)",border:"1px solid rgba(255,255,255,0.1)",borderRadius:"12px",padding:"13px",fontSize:"0.88rem",fontWeight:600,color:"rgba(232,245,233,0.6)",cursor:"pointer"}}>Save without a schedule</button>
+        <button onClick={handleSaveWithInterval} disabled={saving||!intervalDays} style={{background:(saving||!intervalDays)?"rgba(255,255,255,0.06)":C.green,color:(saving||!intervalDays)?"rgba(232,245,233,0.25)":"white",border:"none",borderRadius:"12px",padding:"14px",fontSize:"0.92rem",fontWeight:700,cursor:(saving||!intervalDays)?"not-allowed":"pointer"}}>{saving?"Saving…":"Set Schedule & Save"}</button>
+        <button onClick={async()=>{if(saving)return;setSaving(true);const name=titleCase(input.trim());const qtyStr=qty?`${qty} ${unit}`:null;const waterStr=(isLiquid&&waterQty)?`${waterQty} ${waterUnit}`:null;try{await onAddFeed(crop.id,name,qtyStr,waterStr,null,getFeedDate());if(onAddNutrient)onAddNutrient(name);reset();onClose();}catch(e){setSaving(false);}}} disabled={saving} style={{background:"rgba(255,255,255,0.06)",border:"1px solid rgba(255,255,255,0.1)",borderRadius:"12px",padding:"13px",fontSize:"0.88rem",fontWeight:600,color:"rgba(232,245,233,0.6)",cursor:saving?"not-allowed":"pointer",opacity:saving?0.6:1}}>Save without a schedule</button>
       </div>
     </DarkSheet>
   );
@@ -2328,7 +2356,7 @@ function FeedLogSheet({show,crop,nutrients,onClose,onAddFeed,onUpdateSchedule,on
             <input type="time" value={feedTime} onFocus={()=>setShowDrop(false)} onChange={e=>setFeedTime(e.target.value)} style={{...iStyle,flex:1}}/>
           </div>
         </div>
-        <button onClick={handleSave} disabled={!input.trim()} style={{background:saved?"rgba(34,197,94,0.15)":!input.trim()?"rgba(255,255,255,0.06)":C.green,border:saved?`1px solid ${C.green}`:"none",color:saved?C.green:!input.trim()?"rgba(232,245,233,0.25)":"white",borderRadius:"12px",padding:"14px",fontSize:"0.92rem",fontWeight:700,cursor:input.trim()?"pointer":"not-allowed",transition:"all 0.25s"}}>{saved?"✓ Saved!":"Save Feed Log"}</button>
+        <button onClick={handleSave} disabled={saving||!input.trim()} style={{background:saved?"rgba(34,197,94,0.15)":(saving||!input.trim())?"rgba(255,255,255,0.06)":C.green,border:saved?`1px solid ${C.green}`:"none",color:saved?C.green:(saving||!input.trim())?"rgba(232,245,233,0.25)":"white",borderRadius:"12px",padding:"14px",fontSize:"0.92rem",fontWeight:700,cursor:(saving||!input.trim())?"not-allowed":"pointer",transition:"all 0.25s"}}>{saved?"✓ Saved!":saving?"Saving…":"Save Feed Log"}</button>
       </div>
     </DarkSheet>
   );
@@ -2968,8 +2996,8 @@ function FeedAllSheet({show,location,crops,nutrients,onFeedAll,onClose}) {
           </div>
         </>)}
         {/* Step 2: Form + confirm */}
-        {step!=="select"&&(
-        <div style={{overflowY:"auto",padding:"0 20px 8px",display:"flex",flexDirection:"column",gap:14}}>
+        {step!=="select"&&(<>
+        <div style={{overflowY:"auto",padding:"0 20px 8px",display:"flex",flexDirection:"column",gap:14,flex:1}}>
           <div style={{position:"relative"}}>
             <div style={{fontSize:"0.72rem",fontWeight:600,color:"rgba(232,245,233,0.45)",marginBottom:6,textTransform:"uppercase",letterSpacing:"0.08em"}}>Nutrient / Fertilizer</div>
             <input value={input} onChange={e=>{setInput(e.target.value);setShowDrop(true);}} onFocus={()=>setShowDrop(true)} placeholder="Type or choose..." style={{...iStyle,width:"100%"}}/>
@@ -3014,7 +3042,12 @@ function FeedAllSheet({show,location,crops,nutrients,onFeedAll,onClose}) {
               <input type="time" value={feedTime} onChange={e=>setFeedTime(e.target.value)} style={{...iStyle,flex:1}}/>
             </div>
           </div>
-          <button onClick={()=>setConfirming(true)} disabled={!input.trim()} style={{background:!input.trim()?"rgba(255,255,255,0.06)":"#f59e0b",color:!input.trim()?"rgba(232,245,233,0.25)":"white",border:"none",borderRadius:"12px",padding:"14px",fontSize:"0.92rem",fontWeight:700,cursor:input.trim()?"pointer":"not-allowed"}}>Review & Confirm</button>
+        </div>
+        {/* Sticky footer — matches the pattern used in Step 1, so this button never
+            requires scrolling the form to reach. */}
+        <div style={{padding:"10px 20px 4px",flexShrink:0,borderTop:"1px solid rgba(255,255,255,0.06)"}}>
+          <button onClick={()=>setConfirming(true)} disabled={!input.trim()} style={{width:"100%",background:!input.trim()?"rgba(255,255,255,0.06)":"#f59e0b",color:!input.trim()?"rgba(232,245,233,0.25)":"white",border:"none",borderRadius:"12px",padding:"14px",fontSize:"0.92rem",fontWeight:700,cursor:input.trim()?"pointer":"not-allowed"}}>Review & Confirm</button>
+        </div>
           {confirming&&(
             <div style={{position:"fixed",inset:0,zIndex:460,display:"flex",alignItems:"flex-end"}} onClick={()=>setConfirming(false)}>
               <div style={{position:"absolute",inset:0,background:"rgba(0,0,0,0.5)"}}/>
@@ -3034,8 +3067,7 @@ function FeedAllSheet({show,location,crops,nutrients,onFeedAll,onClose}) {
               </div>
             </div>
           )}
-        </div>
-        )}
+        </>)}
       </div>
     </div>
   );
