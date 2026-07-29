@@ -93,6 +93,14 @@ var ICON_SRC="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAFgAAABYCAYAAABxlTA0
 
 const { useState, useEffect, useRef, useCallback } = React;
 
+// Safety net for stray taps. When a bottom sheet closes, WebKit can leave the
+// strip underneath it holding stale hit regions for a moment — long enough for
+// the tap that dismissed the sheet to also register on the nav bar behind it.
+// Nav taps inside this window are ignored.
+let lastSheetCloseAt = 0;
+function markSheetClosed() { lastSheetCloseAt = Date.now(); }
+function sheetJustClosed(ms = 400) { return Date.now() - lastSheetCloseAt < ms; }
+
 // Blurs whatever field currently holds focus, which is what starts iOS's
 // keyboard-dismiss animation. Safe to call when nothing is focused.
 function dismissKeyboard() {
@@ -315,11 +323,23 @@ const db2 = {
   // row — the in-memory "already synced" guards can't catch that on their own since
   // separate app instances don't share state.
   async addRainWater(cropId, date, amount, note) {
-    const {data} = await sb.from('water_log')
-      .upsert({crop_id:cropId,date,source:'rain',amount,unit:'in',note},{onConflict:'crop_id,date',ignoreDuplicates:true})
+    // Deliberately an insert, not an upsert. idx_water_log_unique_rain is a PARTIAL
+    // unique index (WHERE source = 'rain'), and Postgres will not accept a partial
+    // index as an ON CONFLICT arbiter unless the statement repeats its predicate —
+    // which PostgREST cannot express. Asking for on_conflict=crop_id,date therefore
+    // raised 42P10 and returned 400 on every call. Letting the insert hit the index
+    // and treating 23505 as "already logged" gets the same result the upsert was
+    // reaching for, using the index exactly as it was designed.
+    const {data,error} = await sb.from('water_log')
+      .insert({crop_id:cropId,date,source:'rain',amount,unit:'in',note})
       .select()
       .maybeSingle();
-    return data; // null if this exact date was already logged (safely skipped, not an error)
+    if (error) {
+      if (error.code === '23505') return null; // this crop/date already has rain logged
+      console.warn('addRainWater failed:', error.code, error.message);
+      return null;
+    }
+    return data;
   },
   async updateWater(id, updates) {
     await sb.from('water_log').update(updates).eq('id',id);
@@ -747,12 +767,12 @@ function Panel({show,onClose,title,children,footer,bottomBack}) {
   );
 }
 function Sheet({show,onClose,title,children}) {
-  const kb=useKeyboardInset();
+  useEffect(()=>{if(show)return markSheetClosed;},[show]);
   if(!show) return null;
   return (
-    <div style={{position:"fixed",inset:0,zIndex:400,display:"flex",flexDirection:"column",justifyContent:"flex-end",paddingBottom:kb}} onClick={onClose}>
+    <div style={{position:"fixed",inset:0,zIndex:400,display:"flex",flexDirection:"column",justifyContent:"flex-end"}} onClick={onClose}>
       <div style={{position:"absolute",inset:0,background:"rgba(0,0,0,0.5)"}}/>
-      <div onClick={e=>e.stopPropagation()} style={{position:"relative",background:C.bgSheet,borderRadius:"20px 20px 0 0",maxHeight:kb?`calc(92vh - ${kb}px)`:"92vh",display:"flex",flexDirection:"column",paddingBottom:kb?"12px":"max(16px,env(safe-area-inset-bottom))"}}>
+      <div onClick={e=>e.stopPropagation()} style={{position:"relative",background:C.bgSheet,borderRadius:"20px 20px 0 0",maxHeight:"92vh",display:"flex",flexDirection:"column",paddingBottom:"max(16px,env(safe-area-inset-bottom))"}}>
         <div style={{display:"flex",justifyContent:"center",padding:"12px 0 0"}}><div style={{width:"36px",height:"4px",borderRadius:"2px",background:"#d1d5db"}}/></div>
         <div style={{display:"flex",alignItems:"center",justifyContent:"space-between",padding:"12px 20px 8px"}}>
           <div style={{fontSize:"1.1rem",fontWeight:700,color:C.text}}>{title}</div>
@@ -1709,19 +1729,26 @@ function DragReorderList({items,keyFn,rowHeight=64,onReorderPreview,onReorderCom
 }
 
 
-function DarkSheet({show,onClose,title,children}) {
-  const kb=useKeyboardInset();
+function DarkSheet({show,onClose,title,children,headerAction}) {
+  useEffect(()=>{if(show)return markSheetClosed;},[show]);
   if(!show) return null;
   return(
     <div style={{position:"fixed",inset:0,zIndex:350}}>
       <div onClick={onClose} style={{position:"absolute",inset:0,background:"rgba(0,0,0,0.6)"}}/>
-      <div onClick={e=>e.stopPropagation()} style={{position:"absolute",bottom:kb,left:0,right:0,background:"#1a2b1c",borderRadius:"20px 20px 0 0",paddingBottom:kb?"12px":"calc(max(80px, var(--sab, env(safe-area-inset-bottom, 0px)) + 62px) + 8px)",maxHeight:kb?`calc(90% - ${kb}px)`:"90%",display:"flex",flexDirection:"column"}}>
+      <div onClick={e=>e.stopPropagation()} style={{position:"absolute",bottom:0,left:0,right:0,background:"#1a2b1c",borderRadius:"20px 20px 0 0",paddingBottom:"calc(max(80px, var(--sab, env(safe-area-inset-bottom, 0px)) + 62px) + 8px)",maxHeight:"90%",display:"flex",flexDirection:"column"}}>
         <div style={{display:"flex",justifyContent:"center",padding:"12px 0 0"}}>
           <div style={{width:36,height:4,borderRadius:2,background:"rgba(255,255,255,0.2)"}}/>
         </div>
         {title&&<div style={{display:"flex",justifyContent:"space-between",alignItems:"center",padding:"12px 20px 10px"}}>
           <div style={{fontSize:"1rem",fontWeight:700,color:"white"}}>{title}</div>
+          {/* headerAction lives at the TOP of the sheet, which the keyboard can
+              never cover. Bottom-anchored primary buttons are unreachable on iOS
+              once a field is focused, and moving the sheet to compensate strands
+              its tap targets in standalone PWAs. */}
+          <div style={{display:"flex",alignItems:"center",gap:10}}>
+          {headerAction}
           <button onClick={onClose} style={{background:"rgba(255,255,255,0.1)",border:"none",borderRadius:"50%",width:28,height:28,color:"rgba(232,245,233,0.6)",cursor:"pointer",display:"flex",alignItems:"center",justifyContent:"center",fontSize:"1rem"}}>✕</button>
+          </div>
         </div>}
         <div style={{overflowY:"auto",padding:"0 20px 8px"}}>{children}</div>
       </div>
@@ -2293,11 +2320,20 @@ function HarvestSheet({show,onClose,onLog}) {
     }
   };
   return(
-    <DarkSheet show={show} onClose={onClose} title="Log Harvest">
+    <DarkSheet show={show} onClose={onClose} title="Log Harvest" headerAction={
+      <button onClick={handleSave} disabled={saving||(!amount&&!note)} style={{background:(saving||(!amount&&!note))?"rgba(255,255,255,0.06)":"#8b5cf6",color:(saving||(!amount&&!note))?"rgba(232,245,233,0.25)":"white",border:"none",borderRadius:"9px",padding:"7px 14px",fontSize:"0.82rem",fontWeight:700,cursor:(saving||(!amount&&!note))?"not-allowed":"pointer"}}>{saving?"Saving…":"Save"}</button>
+    }>
       <div style={{display:"flex",flexDirection:"column",gap:12,paddingTop:4}}>
-        <div style={{display:"flex",gap:8}}>
-          <input type="number" value={amount} onChange={e=>setAmount(e.target.value)} placeholder="Amount" style={{flex:1,background:"rgba(255,255,255,0.07)",border:"1.5px solid rgba(255,255,255,0.12)",borderRadius:"10px",padding:"11px 14px",fontSize:"0.95rem",color:"white",outline:"none"}}/>
-          <select value={unit} onChange={e=>{setUnit(e.target.value);e.target.blur();}} style={{background:"rgba(255,255,255,0.1)",border:"1.5px solid rgba(255,255,255,0.12)",borderRadius:"10px",padding:"11px 12px",fontSize:"0.88rem",color:"white",outline:"none"}}>{HUNITS.map(u=><option key={u} style={{background:"#182218"}}>{u}</option>)}</select>
+        <input type="number" value={amount} onChange={e=>setAmount(e.target.value)} placeholder="Amount" style={{width:"100%",background:"rgba(255,255,255,0.07)",border:"1.5px solid rgba(255,255,255,0.12)",borderRadius:"10px",padding:"11px 14px",fontSize:"0.95rem",color:"white",outline:"none"}}/>
+        {/* Chips instead of a native <select>. On iOS a select opens a picker wheel that
+            resizes the visual viewport exactly like the keyboard, and the resulting sheet
+            movement was stranding this sheet's tap targets — Save sits directly above the
+            Weather nav slot, so an offset tap navigated away instead of saving. Buttons
+            change nothing about the viewport. */}
+        <div style={{display:"flex",flexWrap:"wrap",gap:6}}>
+          {HUNITS.map(u=>(
+            <button key={u} type="button" onClick={()=>setUnit(u)} style={{flex:"0 0 auto",minWidth:52,padding:"9px 12px",borderRadius:"10px",border:`1.5px solid ${unit===u?"#8b5cf6":"rgba(255,255,255,0.12)"}`,background:unit===u?"rgba(139,92,246,0.22)":"rgba(255,255,255,0.05)",color:unit===u?"white":"rgba(232,245,233,0.6)",fontSize:"0.85rem",fontWeight:unit===u?700:500,cursor:"pointer"}}>{u}</button>
+          ))}
         </div>
         <input value={note} onChange={e=>setNote(e.target.value)} placeholder="Notes (optional)" style={{background:"rgba(255,255,255,0.07)",border:"1.5px solid rgba(255,255,255,0.12)",borderRadius:"10px",padding:"11px 14px",fontSize:"0.95rem",color:"white",outline:"none"}}/>
         <button onClick={handleSave} disabled={saving||(!amount&&!note)} style={{background:(saving||(!amount&&!note))?"rgba(255,255,255,0.06)":"#8b5cf6",color:(saving||(!amount&&!note))?"rgba(232,245,233,0.25)":"white",border:"none",borderRadius:"12px",padding:"14px",fontSize:"0.92rem",fontWeight:700,cursor:(saving||(!amount&&!note))?"not-allowed":"pointer"}}>{saving?"Saving…":"Save Harvest"}</button>
@@ -3034,7 +3070,6 @@ function FeedAllSheet({show,location,crops,nutrients,onFeedAll,onClose}) {
   // fresh layout + hit-region pass. Applied to the scroller, never to the sheet itself —
   // a transform on the sheet would become the containing block for the fixed confirm overlay.
   const scrollRef=useRef(null);
-  const kb=useKeyboardInset();
   React.useLayoutEffect(()=>{
     const el=scrollRef.current; if(!el) return;
     const prev=el.style.transform;
@@ -3052,7 +3087,7 @@ function FeedAllSheet({show,location,crops,nutrients,onFeedAll,onClose}) {
       {/* Step 1 is content-sized. Step 2 is pinned to a fixed height: its conditional rows
           would otherwise grow the sheet upward on every toggle, and a bottom-anchored box
           that changes height mid-interaction is what strands the tap targets. */}
-      <div onClick={e=>e.stopPropagation()} style={{position:"absolute",bottom:kb,left:0,right:0,background:"#1a2b1c",borderRadius:"20px 20px 0 0",paddingBottom:kb?"12px":"max(24px,env(safe-area-inset-bottom))",...(step==="select"?{maxHeight:kb?`calc(85% - ${kb}px)`:"85%"}:{height:kb?`calc(85% - ${kb}px)`:"85%"}),display:"flex",flexDirection:"column"}}>
+      <div onClick={e=>e.stopPropagation()} style={{position:"absolute",bottom:0,left:0,right:0,background:"#1a2b1c",borderRadius:"20px 20px 0 0",paddingBottom:"max(24px,env(safe-area-inset-bottom))",...(step==="select"?{maxHeight:"85%"}:{height:"85%"}),display:"flex",flexDirection:"column"}}>
         <div style={{display:"flex",justifyContent:"center",padding:"12px 0 0"}}>
           <div style={{width:36,height:4,borderRadius:2,background:"rgba(255,255,255,0.2)"}}/>
         </div>
@@ -4750,6 +4785,9 @@ function App() {
   // Intercept nav taps when unsaved changes could be lost
   const [settingsDirty,setSettingsDirty] = useState(false);
   const handleNavTap = (targetView, opts={}) => {
+    // A sheet that just closed can leave its dismissing tap landing on the nav
+    // behind it. Ignore nav taps in that window — a deliberate tap is never this fast.
+    if(sheetJustClosed()) return;
     const formOpen = view==="addCrop" || view==="editCrop";
     const settingsOpenDirty = view==="settings" && settingsDirty;
     if(formOpen) {
@@ -5731,6 +5769,7 @@ function App() {
         </button>
         {/* Floating FAB */}
         <button onClick={()=>{
+          if(sheetJustClosed()) return;
           const formOpen=view==="addCrop"||view==="editCrop";
           if(formOpen){
             setNavGuardPending({view:"addCrop",opts:{pre:()=>setEditCrop(null)}});
