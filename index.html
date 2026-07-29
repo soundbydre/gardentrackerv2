@@ -132,6 +132,11 @@ function useKeyboardInset() {
     const vv = window.visualViewport;
     if (!vv) return;
     const update = () => {
+      // A focused <select> opens a picker wheel that shrinks the viewport just
+      // like the keyboard does — but the user is not typing, so there is nothing
+      // to lift clear of, and moving the sheet mid-pick strands its tap targets.
+      const ae = document.activeElement;
+      if (ae && ae.tagName === "SELECT") { setInset(0); return; }
       const covered = window.innerHeight - vv.height - vv.offsetTop;
       // Ignore sub-100px deltas: iOS reports small transient shifts for the URL
       // bar and rubber-banding that we do not want to react to.
@@ -2292,7 +2297,7 @@ function HarvestSheet({show,onClose,onLog}) {
       <div style={{display:"flex",flexDirection:"column",gap:12,paddingTop:4}}>
         <div style={{display:"flex",gap:8}}>
           <input type="number" value={amount} onChange={e=>setAmount(e.target.value)} placeholder="Amount" style={{flex:1,background:"rgba(255,255,255,0.07)",border:"1.5px solid rgba(255,255,255,0.12)",borderRadius:"10px",padding:"11px 14px",fontSize:"0.95rem",color:"white",outline:"none"}}/>
-          <select value={unit} onChange={e=>setUnit(e.target.value)} style={{background:"rgba(255,255,255,0.1)",border:"1.5px solid rgba(255,255,255,0.12)",borderRadius:"10px",padding:"11px 12px",fontSize:"0.88rem",color:"white",outline:"none"}}>{HUNITS.map(u=><option key={u} style={{background:"#182218"}}>{u}</option>)}</select>
+          <select value={unit} onChange={e=>{setUnit(e.target.value);e.target.blur();}} style={{background:"rgba(255,255,255,0.1)",border:"1.5px solid rgba(255,255,255,0.12)",borderRadius:"10px",padding:"11px 12px",fontSize:"0.88rem",color:"white",outline:"none"}}>{HUNITS.map(u=><option key={u} style={{background:"#182218"}}>{u}</option>)}</select>
         </div>
         <input value={note} onChange={e=>setNote(e.target.value)} placeholder="Notes (optional)" style={{background:"rgba(255,255,255,0.07)",border:"1.5px solid rgba(255,255,255,0.12)",borderRadius:"10px",padding:"11px 14px",fontSize:"0.95rem",color:"white",outline:"none"}}/>
         <button onClick={handleSave} disabled={saving||(!amount&&!note)} style={{background:(saving||(!amount&&!note))?"rgba(255,255,255,0.06)":"#8b5cf6",color:(saving||(!amount&&!note))?"rgba(232,245,233,0.25)":"white",border:"none",borderRadius:"12px",padding:"14px",fontSize:"0.92rem",fontWeight:700,cursor:(saving||(!amount&&!note))?"not-allowed":"pointer"}}>{saving?"Saving…":"Save Harvest"}</button>
@@ -2409,7 +2414,7 @@ function FeedLogSheet({show,crop,nutrients,onClose,onAddFeed,onUpdateSchedule,on
           <div style={{fontSize:"0.72rem",fontWeight:600,color:"rgba(232,245,233,0.45)",marginBottom:6,textTransform:"uppercase",letterSpacing:"0.08em"}}>Quantity <span style={{fontWeight:400,color:"rgba(232,245,233,0.25)"}}>(optional)</span></div>
           <div style={{display:"flex",gap:8}}>
             <input type="number" min="0" step="any" value={qty} onFocus={()=>setShowDrop(false)} onChange={e=>setQty(e.target.value)} placeholder="e.g. 2" style={{...iStyle,flex:1}}/>
-            <select value={unit} onFocus={()=>setShowDrop(false)} onChange={e=>setUnit(e.target.value)} style={{...iStyle,padding:"11px 10px",color:"rgba(232,245,233,0.7)"}}>{FEED_UNITS.map(u=><option key={u} style={{background:"#182218"}}>{u}</option>)}</select>
+            <select value={unit} onFocus={()=>setShowDrop(false)} onChange={e=>{setUnit(e.target.value);e.target.blur();}} style={{...iStyle,padding:"11px 10px",color:"rgba(232,245,233,0.7)"}}>{FEED_UNITS.map(u=><option key={u} style={{background:"#182218"}}>{u}</option>)}</select>
           </div>
         </div>
         <div>
@@ -2421,7 +2426,7 @@ function FeedLogSheet({show,crop,nutrients,onClose,onAddFeed,onUpdateSchedule,on
           </div>
           {isLiquid&&<div style={{display:"flex",gap:8,marginTop:8}}>
             <input type="number" min="0" step="any" value={waterQty} onFocus={()=>setShowDrop(false)} onChange={e=>setWaterQty(e.target.value)} placeholder="e.g. 1" style={{...iStyle,flex:1}}/>
-            <select value={waterUnit} onFocus={()=>setShowDrop(false)} onChange={e=>setWaterUnit(e.target.value)} style={{...iStyle,padding:"11px 10px",color:"rgba(232,245,233,0.7)"}}>{WATER_UNITS.map(u=><option key={u} style={{background:"#182218"}}>{u}</option>)}</select>
+            <select value={waterUnit} onFocus={()=>setShowDrop(false)} onChange={e=>{setWaterUnit(e.target.value);e.target.blur();}} style={{...iStyle,padding:"11px 10px",color:"rgba(232,245,233,0.7)"}}>{WATER_UNITS.map(u=><option key={u} style={{background:"#182218"}}>{u}</option>)}</select>
           </div>}
         </div>
         <div>
