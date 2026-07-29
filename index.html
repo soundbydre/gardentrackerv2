@@ -93,6 +93,32 @@ var ICON_SRC="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAFgAAABYCAYAAABxlTA0
 
 const { useState, useEffect, useRef, useCallback } = React;
 
+// Blurs whatever field currently holds focus, which is what starts iOS's
+// keyboard-dismiss animation. Safe to call when nothing is focused.
+function dismissKeyboard() {
+  const el = document.activeElement;
+  if (el && typeof el.blur === "function" && /^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName)) el.blur();
+}
+
+// Resolves once the keyboard has finished retracting, or after `timeout` ms.
+// Unmounting a sheet in the same frame that iOS is tearing the keyboard down
+// leaves the bottom of the screen with stale hit regions in standalone PWAs —
+// taps keep landing on whatever was there while the keyboard was open. Waiting
+// for the viewport to settle first avoids the whole situation.
+function keyboardSettled(timeout = 400) {
+  const vv = window.visualViewport;
+  const covered = () => window.innerHeight - vv.height - vv.offsetTop;
+  if (!vv || covered() <= 100) return Promise.resolve();
+  return new Promise(resolve => {
+    let t;
+    const cleanup = () => { clearTimeout(t); vv.removeEventListener("resize", onResize); };
+    const done = () => { cleanup(); resolve(); };
+    const onResize = () => { if (covered() <= 100) done(); };
+    t = setTimeout(done, timeout);
+    vv.addEventListener("resize", onResize);
+  });
+}
+
 // ── Keyboard inset ──────────────────────────────────────────────
 // html/body are position:fixed (see the <style> block), which stops iOS from
 // scrolling focused inputs into view. A bottom-anchored sheet therefore keeps
@@ -2245,8 +2271,16 @@ function HarvestSheet({show,onClose,onLog}) {
     if(savingRef.current||saving||(!amount&&!note))return;
     savingRef.current=true;
     setSaving(true);
+    // Start the keyboard retracting immediately, then let the write and the
+    // dismissal animation run in parallel. The sheet stays mounted (and the
+    // button stays disabled) until both are done, so nothing unmounts while
+    // iOS is still moving the viewport around.
+    dismissKeyboard();
     try{
-      await onLog({amount:amount?Number(amount):null,unit,note:note||null,date:new Date().toISOString()});
+      await Promise.all([
+        onLog({amount:amount?Number(amount):null,unit,note:note||null,date:new Date().toISOString()}),
+        keyboardSettled(),
+      ]);
       setAmount("");setNote("");onClose();
     } finally {
       savingRef.current=false;
@@ -3104,7 +3138,7 @@ function FeedAllSheet({show,location,crops,nutrients,onFeedAll,onClose}) {
         {/* Sticky footer — matches the pattern used in Step 1, so this button never
             requires scrolling the form to reach. */}
         <div style={{padding:"10px 20px 4px",flexShrink:0,borderTop:"1px solid rgba(255,255,255,0.06)"}}>
-          <button onClick={()=>setConfirming(true)} disabled={!input.trim()} style={{width:"100%",background:!input.trim()?"rgba(255,255,255,0.06)":"#f59e0b",color:!input.trim()?"rgba(232,245,233,0.25)":"white",border:"none",borderRadius:"12px",padding:"14px",fontSize:"0.92rem",fontWeight:700,cursor:input.trim()?"pointer":"not-allowed"}}>Review & Confirm</button>
+          <button onClick={()=>{dismissKeyboard();keyboardSettled().then(()=>setConfirming(true));}} disabled={!input.trim()} style={{width:"100%",background:!input.trim()?"rgba(255,255,255,0.06)":"#f59e0b",color:!input.trim()?"rgba(232,245,233,0.25)":"white",border:"none",borderRadius:"12px",padding:"14px",fontSize:"0.92rem",fontWeight:700,cursor:input.trim()?"pointer":"not-allowed"}}>Review & Confirm</button>
         </div>
           {confirming&&(
             <div style={{position:"fixed",inset:0,zIndex:460,display:"flex",alignItems:"flex-end"}} onClick={()=>setConfirming(false)}>
