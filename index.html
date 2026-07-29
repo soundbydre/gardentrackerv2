@@ -20,7 +20,13 @@
   *, *::before, *::after { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
   html, body, #root { margin: 0; padding: 0; height: 100%; width: 100%; overflow: hidden; max-width: 100vw; font-family: "Figtree", sans-serif; position: fixed; top: 0; left: 0; right: 0; bottom: 0; overscroll-behavior: none; }
   body { background: #0e150e; overscroll-behavior: none; }
-  * { -webkit-tap-highlight-color: transparent; box-sizing: border-box; overscroll-behavior: contain; }
+  /* overscroll-behavior deliberately NOT set on * — any element with overflow:hidden
+     is a scroll container as far as the spec is concerned, and "contain" stops wheel
+     events over it from chaining to the real scroller underneath. LocCard and the
+     alert boxes use overflow:hidden for their rounded corners, which made them dead
+     zones in Chrome. html/body already carry overscroll-behavior:none, and they are
+     position:fixed with overflow:hidden, so page-level chaining is impossible anyway. */
+  * { -webkit-tap-highlight-color: transparent; box-sizing: border-box; }
   input, select, button, textarea { font-family: "Figtree", sans-serif; max-width: 100%; font-size: 16px; }
   ::-webkit-scrollbar { width: 3px; }
   ::-webkit-scrollbar-thumb { background: rgba(0,0,0,0.15); border-radius: 2px; }
@@ -86,6 +92,33 @@ var ICON_SRC="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAFgAAABYCAYAAABxlTA0
 <script type="text/babel">
 
 const { useState, useEffect, useRef, useCallback } = React;
+
+// ── Keyboard inset ──────────────────────────────────────────────
+// html/body are position:fixed (see the <style> block), which stops iOS from
+// scrolling focused inputs into view. A bottom-anchored sheet therefore keeps
+// its buttons pinned to the layout-viewport bottom — i.e. underneath the
+// software keyboard, unreachable. visualViewport tells us how much of the
+// layout viewport the keyboard is covering so sheets can lift clear of it.
+// Returns 0 on desktop and on any browser without visualViewport.
+function useKeyboardInset() {
+  const [inset, setInset] = useState(0);
+  useEffect(() => {
+    const vv = window.visualViewport;
+    if (!vv) return;
+    const update = () => {
+      const covered = window.innerHeight - vv.height - vv.offsetTop;
+      // Ignore sub-100px deltas: iOS reports small transient shifts for the URL
+      // bar and rubber-banding that we do not want to react to.
+      setInset(covered > 100 ? Math.round(covered) : 0);
+    };
+    update();
+    vv.addEventListener("resize", update);
+    vv.addEventListener("scroll", update);
+    return () => { vv.removeEventListener("resize", update); vv.removeEventListener("scroll", update); };
+  }, []);
+  return inset;
+}
+
 
 // ── Supabase ────────────────────────────────────────────────────
 const SUPABASE_URL = "https://rqhubsgsifmgbsadzrsi.supabase.co";
@@ -683,11 +716,12 @@ function Panel({show,onClose,title,children,footer,bottomBack}) {
   );
 }
 function Sheet({show,onClose,title,children}) {
+  const kb=useKeyboardInset();
   if(!show) return null;
   return (
-    <div style={{position:"fixed",inset:0,zIndex:400,display:"flex",flexDirection:"column",justifyContent:"flex-end"}} onClick={onClose}>
+    <div style={{position:"fixed",inset:0,zIndex:400,display:"flex",flexDirection:"column",justifyContent:"flex-end",paddingBottom:kb}} onClick={onClose}>
       <div style={{position:"absolute",inset:0,background:"rgba(0,0,0,0.5)"}}/>
-      <div onClick={e=>e.stopPropagation()} style={{position:"relative",background:C.bgSheet,borderRadius:"20px 20px 0 0",maxHeight:"92vh",display:"flex",flexDirection:"column",paddingBottom:"max(16px,env(safe-area-inset-bottom))"}}>
+      <div onClick={e=>e.stopPropagation()} style={{position:"relative",background:C.bgSheet,borderRadius:"20px 20px 0 0",maxHeight:kb?`calc(92vh - ${kb}px)`:"92vh",display:"flex",flexDirection:"column",paddingBottom:kb?"12px":"max(16px,env(safe-area-inset-bottom))"}}>
         <div style={{display:"flex",justifyContent:"center",padding:"12px 0 0"}}><div style={{width:"36px",height:"4px",borderRadius:"2px",background:"#d1d5db"}}/></div>
         <div style={{display:"flex",alignItems:"center",justifyContent:"space-between",padding:"12px 20px 8px"}}>
           <div style={{fontSize:"1.1rem",fontWeight:700,color:C.text}}>{title}</div>
@@ -1645,11 +1679,12 @@ function DragReorderList({items,keyFn,rowHeight=64,onReorderPreview,onReorderCom
 
 
 function DarkSheet({show,onClose,title,children}) {
+  const kb=useKeyboardInset();
   if(!show) return null;
   return(
     <div style={{position:"fixed",inset:0,zIndex:350}}>
       <div onClick={onClose} style={{position:"absolute",inset:0,background:"rgba(0,0,0,0.6)"}}/>
-      <div onClick={e=>e.stopPropagation()} style={{position:"absolute",bottom:0,left:0,right:0,background:"#1a2b1c",borderRadius:"20px 20px 0 0",paddingBottom:"calc(max(80px, var(--sab, env(safe-area-inset-bottom, 0px)) + 62px) + 8px)",maxHeight:"90%",display:"flex",flexDirection:"column"}}>
+      <div onClick={e=>e.stopPropagation()} style={{position:"absolute",bottom:kb,left:0,right:0,background:"#1a2b1c",borderRadius:"20px 20px 0 0",paddingBottom:kb?"12px":"calc(max(80px, var(--sab, env(safe-area-inset-bottom, 0px)) + 62px) + 8px)",maxHeight:kb?`calc(90% - ${kb}px)`:"90%",display:"flex",flexDirection:"column"}}>
         <div style={{display:"flex",justifyContent:"center",padding:"12px 0 0"}}>
           <div style={{width:36,height:4,borderRadius:2,background:"rgba(255,255,255,0.2)"}}/>
         </div>
@@ -2200,15 +2235,21 @@ function HarvestSheet({show,onClose,onLog}) {
   // Guards double-tap and keeps the sheet open (so the bottom-nav FAB sitting behind it
   // can't catch a stray second tap) until the write actually settles.
   const [saving,setSaving]=useState(false);
+  // setSaving is async, so two taps in the same frame can both read saving===false
+  // and both reach db2.addHarvest (a plain insert, no dedupe). This ref closes that
+  // window synchronously — same pattern as savingRef in FeedLogSheet.
+  const savingRef=useRef(false);
   const HUNITS=["g","oz","lb","kg","count","bundle","ml","L"];
-  useEffect(()=>{if(!show){setAmount("");setNote("");setSaving(false);}}, [show]);
+  useEffect(()=>{if(!show){setAmount("");setNote("");setSaving(false);savingRef.current=false;}}, [show]);
   const handleSave=async()=>{
-    if(saving||(!amount&&!note))return;
+    if(savingRef.current||saving||(!amount&&!note))return;
+    savingRef.current=true;
     setSaving(true);
     try{
       await onLog({amount:amount?Number(amount):null,unit,note:note||null,date:new Date().toISOString()});
       setAmount("");setNote("");onClose();
     } finally {
+      savingRef.current=false;
       setSaving(false);
     }
   };
@@ -2943,11 +2984,25 @@ function FeedAllSheet({show,location,crops,nutrients,onFeedAll,onClose}) {
   const reset=()=>{
     const n=new Date();
     setStep("select");setSelected(initSelected());
-    setInput("");setQty("");setIsLiquid(false);setWaterQty("");setConfirming(false);setSetSchedule(false);setScheduleDaysVal("");
+    setInput("");setQty("");setIsLiquid(false);setWaterQty("");setConfirming(false);setSetSchedule(false);setScheduleDaysVal("");setShowDrop(false);
     setFeedDate(todayStr());
     setFeedTime(`${String(n.getHours()).padStart(2,"0")}:${String(n.getMinutes()).padStart(2,"0")}`);
   };
   useEffect(()=>{if(!show){reset();}else{setSelected(initSelected());}},[show,crops?.length]);
+  // The two conditional rows below (dilute qty, schedule days) mount/unmount and change
+  // the form's content height. WebKit can repaint without re-running hit testing, which
+  // leaves tap targets at their previous coordinates. Nudging the scroller forces a
+  // fresh layout + hit-region pass. Applied to the scroller, never to the sheet itself —
+  // a transform on the sheet would become the containing block for the fixed confirm overlay.
+  const scrollRef=useRef(null);
+  const kb=useKeyboardInset();
+  React.useLayoutEffect(()=>{
+    const el=scrollRef.current; if(!el) return;
+    const prev=el.style.transform;
+    el.style.transform="translateZ(0)";
+    void el.offsetHeight;
+    el.style.transform=prev;
+  },[isLiquid,setSchedule,step]);
   const iStyle={background:"rgba(255,255,255,0.07)",border:"1.5px solid rgba(255,255,255,0.12)",borderRadius:"10px",padding:"11px 14px",fontSize:"16px",color:"white",outline:"none"};
   const selectedIds=Object.entries(selected).filter(([,v])=>v).map(([id])=>id);
   const allSelected=selectedIds.length===(crops||[]).length;
@@ -2955,7 +3010,10 @@ function FeedAllSheet({show,location,crops,nutrients,onFeedAll,onClose}) {
   return(
     <div style={{position:"fixed",inset:0,zIndex:450}} onClick={()=>{reset();onClose();}}>
       <div style={{position:"absolute",inset:0,background:"rgba(0,0,0,0.6)"}}/>
-      <div onClick={e=>e.stopPropagation()} style={{position:"absolute",bottom:0,left:0,right:0,background:"#1a2b1c",borderRadius:"20px 20px 0 0",paddingBottom:"max(24px,env(safe-area-inset-bottom))",maxHeight:"85%",display:"flex",flexDirection:"column"}}>
+      {/* Step 1 is content-sized. Step 2 is pinned to a fixed height: its conditional rows
+          would otherwise grow the sheet upward on every toggle, and a bottom-anchored box
+          that changes height mid-interaction is what strands the tap targets. */}
+      <div onClick={e=>e.stopPropagation()} style={{position:"absolute",bottom:kb,left:0,right:0,background:"#1a2b1c",borderRadius:"20px 20px 0 0",paddingBottom:kb?"12px":"max(24px,env(safe-area-inset-bottom))",...(step==="select"?{maxHeight:kb?`calc(85% - ${kb}px)`:"85%"}:{height:kb?`calc(85% - ${kb}px)`:"85%"}),display:"flex",flexDirection:"column"}}>
         <div style={{display:"flex",justifyContent:"center",padding:"12px 0 0"}}>
           <div style={{width:36,height:4,borderRadius:2,background:"rgba(255,255,255,0.2)"}}/>
         </div>
@@ -2971,7 +3029,7 @@ function FeedAllSheet({show,location,crops,nutrients,onFeedAll,onClose}) {
         </div>
         {/* Step 1: Crop selection */}
         {step==="select"&&(<>
-          <div style={{overflowY:"auto",padding:"0 20px 8px",display:"flex",flexDirection:"column",gap:8,flex:1}}>
+          <div style={{overflowY:"auto",WebkitOverflowScrolling:"touch",padding:"0 20px 8px",display:"flex",flexDirection:"column",gap:8,flex:1,minHeight:0}}>
             {(crops||[]).map(c=>{
               const acc=cropAccent(c);
               const isSelected=!!selected[c.id];
@@ -2997,7 +3055,7 @@ function FeedAllSheet({show,location,crops,nutrients,onFeedAll,onClose}) {
         </>)}
         {/* Step 2: Form + confirm */}
         {step!=="select"&&(<>
-        <div style={{overflowY:"auto",padding:"0 20px 8px",display:"flex",flexDirection:"column",gap:14,flex:1}}>
+        <div ref={scrollRef} style={{overflowY:"auto",WebkitOverflowScrolling:"touch",padding:"0 20px 8px",display:"flex",flexDirection:"column",gap:14,flex:1,minHeight:0}}>
           <div style={{position:"relative"}}>
             <div style={{fontSize:"0.72rem",fontWeight:600,color:"rgba(232,245,233,0.45)",marginBottom:6,textTransform:"uppercase",letterSpacing:"0.08em"}}>Nutrient / Fertilizer</div>
             <input value={input} onChange={e=>{setInput(e.target.value);setShowDrop(true);}} onFocus={()=>setShowDrop(true)} placeholder="Type or choose..." style={{...iStyle,width:"100%"}}/>
