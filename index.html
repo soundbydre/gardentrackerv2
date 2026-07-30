@@ -1733,17 +1733,17 @@ function DragReorderList({items,keyFn,rowHeight=64,onReorderPreview,onReorderCom
 }
 
 
-function DarkSheet({show,onClose,title,children,headerAction}) {
+function DarkSheet({show,onClose,title,children,headerAction,footer}) {
   useEffect(()=>{if(show)return markSheetClosed;},[show]);
   if(!show) return null;
   return(
     <div style={{position:"fixed",inset:0,zIndex:350}}>
       <div onClick={onClose} style={{position:"absolute",inset:0,background:"rgba(0,0,0,0.6)"}}/>
       <div onClick={e=>e.stopPropagation()} style={{position:"absolute",bottom:0,left:0,right:0,background:"#1a2b1c",borderRadius:"20px 20px 0 0",paddingBottom:"calc(max(80px, var(--sab, env(safe-area-inset-bottom, 0px)) + 62px) + 8px)",maxHeight:"90%",display:"flex",flexDirection:"column"}}>
-        <div style={{display:"flex",justifyContent:"center",padding:"12px 0 0"}}>
+        <div style={{display:"flex",justifyContent:"center",padding:"12px 0 0",flexShrink:0}}>
           <div style={{width:36,height:4,borderRadius:2,background:"rgba(255,255,255,0.2)"}}/>
         </div>
-        {title&&<div style={{display:"flex",justifyContent:"space-between",alignItems:"center",padding:"12px 20px 10px"}}>
+        {title&&<div style={{display:"flex",justifyContent:"space-between",alignItems:"center",padding:"12px 20px 10px",flexShrink:0}}>
           <div style={{fontSize:"1rem",fontWeight:700,color:"white"}}>{title}</div>
           {/* headerAction lives at the TOP of the sheet, which the keyboard can
               never cover. Bottom-anchored primary buttons are unreachable on iOS
@@ -1754,7 +1754,11 @@ function DarkSheet({show,onClose,title,children,headerAction}) {
           <button onClick={onClose} style={{background:"rgba(255,255,255,0.1)",border:"none",borderRadius:"50%",width:28,height:28,color:"rgba(232,245,233,0.6)",cursor:"pointer",display:"flex",alignItems:"center",justifyContent:"center",fontSize:"1rem"}}>✕</button>
           </div>
         </div>}
-        <div style={{overflowY:"auto",padding:"0 20px 8px"}}>{children}</div>
+        <div style={{overflowY:"auto",padding:"0 20px 8px",flex:1,minHeight:0,WebkitOverflowScrolling:"touch"}}>{children}</div>
+        {/* Pinned footer, same contract as Sheet's: primary actions placed here stay
+            put no matter how long the scrolling body gets. The sheet's own bottom
+            padding already reserves the nav strip, so no extra reserve is needed. */}
+        {footer&&<div style={{flexShrink:0,padding:"10px 20px 0",borderTop:"1px solid rgba(255,255,255,0.07)",background:"#1a2b1c"}}>{footer}</div>}
       </div>
     </div>
   );
@@ -2510,7 +2514,11 @@ function FeedLogSheet({show,crop,nutrients,onClose,onAddFeed,onUpdateSchedule,on
     </DarkSheet>
   );
   return(
-    <DarkSheet show={show} onClose={()=>{reset();onClose();}} title="Log Feed">
+    <DarkSheet show={show} onClose={()=>{reset();onClose();}} title="Log Feed" footer={
+      <div style={{display:"flex",flexDirection:"column"}}>
+        <button onClick={handleSave} disabled={saving||!input.trim()} style={{background:saved?"rgba(34,197,94,0.15)":(saving||!input.trim())?"rgba(255,255,255,0.06)":C.green,border:saved?`1px solid ${C.green}`:"none",color:saved?C.green:(saving||!input.trim())?"rgba(232,245,233,0.25)":"white",borderRadius:"12px",padding:"14px",fontSize:"0.92rem",fontWeight:700,cursor:(saving||!input.trim())?"not-allowed":"pointer",transition:"all 0.25s"}}>{saved?"✓ Saved!":saving?"Saving…":"Save Feed Log"}</button>
+      </div>
+    }>
       <div style={{display:"flex",flexDirection:"column",gap:14,paddingTop:4}}>
         <div style={{position:"relative"}}>
           <div style={{fontSize:"0.72rem",fontWeight:600,color:"rgba(232,245,233,0.45)",marginBottom:6,textTransform:"uppercase",letterSpacing:"0.08em"}}>Nutrient / Fertilizer</div>
@@ -2557,7 +2565,6 @@ function FeedLogSheet({show,crop,nutrients,onClose,onAddFeed,onUpdateSchedule,on
             <input type="time" value={feedTime} onFocus={()=>setShowDrop(false)} onChange={e=>setFeedTime(e.target.value)} style={{...iStyle,flex:1}}/>
           </div>
         </div>
-        <button onClick={handleSave} disabled={saving||!input.trim()} style={{background:saved?"rgba(34,197,94,0.15)":(saving||!input.trim())?"rgba(255,255,255,0.06)":C.green,border:saved?`1px solid ${C.green}`:"none",color:saved?C.green:(saving||!input.trim())?"rgba(232,245,233,0.25)":"white",borderRadius:"12px",padding:"14px",fontSize:"0.92rem",fontWeight:700,cursor:(saving||!input.trim())?"not-allowed":"pointer",transition:"all 0.25s"}}>{saved?"✓ Saved!":saving?"Saving…":"Save Feed Log"}</button>
       </div>
     </DarkSheet>
   );
@@ -2677,10 +2684,10 @@ function WaterAllSheet({show,location,crops,onWaterAll,onClose}) {
     <div style={{position:"fixed",inset:0,zIndex:450}} onClick={()=>{setSelected({});onClose();}}>
       <div style={{position:"absolute",inset:0,background:"rgba(0,0,0,0.6)"}}/>
       <div onClick={e=>e.stopPropagation()} style={{position:"absolute",bottom:0,left:0,right:0,background:"#1a2b1c",borderRadius:"20px 20px 0 0",paddingBottom:"max(24px,env(safe-area-inset-bottom))",maxHeight:"80%",display:"flex",flexDirection:"column"}}>
-        <div style={{display:"flex",justifyContent:"center",padding:"12px 0 0"}}>
+        <div style={{display:"flex",justifyContent:"center",padding:"12px 0 0",flexShrink:0}}>
           <div style={{width:36,height:4,borderRadius:2,background:"rgba(255,255,255,0.2)"}}/>
         </div>
-        <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",padding:"12px 20px 10px"}}>
+        <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",padding:"12px 20px 10px",flexShrink:0}}>
           <div>
             <div style={{fontSize:"1rem",fontWeight:700,color:"white"}}>Water All — {location}</div>
             <div style={{fontSize:"0.75rem",color:"rgba(232,245,233,0.4)",marginTop:2}}>Uncheck any crops you want to skip</div>
@@ -2733,11 +2740,11 @@ function MarkAllDoneSheet({show,location,crops,onMarkAllDone,onClose}) {
     <div style={{position:"fixed",inset:0,zIndex:450}} onClick={()=>{if(!confirming){setSelected({});onClose();}}}>
       <div style={{position:"absolute",inset:0,background:"rgba(0,0,0,0.6)"}}/>
       <div onClick={e=>e.stopPropagation()} style={{position:"absolute",bottom:0,left:0,right:0,background:"#1a2b1c",borderRadius:"20px 20px 0 0",paddingBottom:"max(24px,env(safe-area-inset-bottom))",maxHeight:"85%",display:"flex",flexDirection:"column"}}>
-        <div style={{display:"flex",justifyContent:"center",padding:"12px 0 0"}}>
+        <div style={{display:"flex",justifyContent:"center",padding:"12px 0 0",flexShrink:0}}>
           <div style={{width:36,height:4,borderRadius:2,background:"rgba(255,255,255,0.2)"}}/>
         </div>
         {!confirming?(<>
-          <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",padding:"12px 20px 10px"}}>
+          <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",padding:"12px 20px 10px",flexShrink:0}}>
             <div>
               <div style={{fontSize:"1rem",fontWeight:700,color:"white"}}>Mark Done — {location}</div>
               <div style={{fontSize:"0.75rem",color:"rgba(232,245,233,0.4)",marginTop:2}}>Uncheck any crops you want to keep active</div>
@@ -2822,11 +2829,11 @@ function TransplantAllSheet({show,location,crops,locations,onTransplantAll,onClo
     <div style={{position:"fixed",inset:0,zIndex:450}} onClick={()=>{if(step==="select"){setSelected({});onClose();}}}>
       <div style={{position:"absolute",inset:0,background:"rgba(0,0,0,0.6)"}}/>
       <div onClick={e=>e.stopPropagation()} style={{position:"absolute",bottom:0,left:0,right:0,background:"#1a2b1c",borderRadius:"20px 20px 0 0",paddingBottom:"max(24px,env(safe-area-inset-bottom))",maxHeight:"85%",display:"flex",flexDirection:"column"}}>
-        <div style={{display:"flex",justifyContent:"center",padding:"12px 0 0"}}>
+        <div style={{display:"flex",justifyContent:"center",padding:"12px 0 0",flexShrink:0}}>
           <div style={{width:36,height:4,borderRadius:2,background:"rgba(255,255,255,0.2)"}}/>
         </div>
         {step==="select"&&(<>
-          <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",padding:"12px 20px 10px"}}>
+          <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",padding:"12px 20px 10px",flexShrink:0}}>
             <div>
               <div style={{fontSize:"1rem",fontWeight:700,color:"white"}}>Transplant All — {location}</div>
               <div style={{fontSize:"0.75rem",color:"rgba(232,245,233,0.4)",marginTop:2}}>Uncheck any crops you want to skip</div>
@@ -3172,10 +3179,10 @@ function FeedAllSheet({show,location,crops,nutrients,onFeedAll,onClose}) {
           would otherwise grow the sheet upward on every toggle, and a bottom-anchored box
           that changes height mid-interaction is what strands the tap targets. */}
       <div onClick={e=>e.stopPropagation()} style={{position:"absolute",bottom:0,left:0,right:0,background:"#1a2b1c",borderRadius:"20px 20px 0 0",paddingBottom:"max(24px,env(safe-area-inset-bottom))",...(step==="select"?{maxHeight:"85%"}:{height:"85%"}),display:"flex",flexDirection:"column"}}>
-        <div style={{display:"flex",justifyContent:"center",padding:"12px 0 0"}}>
+        <div style={{display:"flex",justifyContent:"center",padding:"12px 0 0",flexShrink:0}}>
           <div style={{width:36,height:4,borderRadius:2,background:"rgba(255,255,255,0.2)"}}/>
         </div>
-        <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",padding:"12px 20px 10px"}}>
+        <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",padding:"12px 20px 10px",flexShrink:0}}>
           <div>
             <div style={{fontSize:"1rem",fontWeight:700,color:"white"}}>Feed All — {location}</div>
             {step==="select"&&<div style={{fontSize:"0.75rem",color:"rgba(232,245,233,0.4)",marginTop:2}}>Uncheck any crops you want to skip</div>}
