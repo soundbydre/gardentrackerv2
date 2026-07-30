@@ -766,19 +766,23 @@ function Panel({show,onClose,title,children,footer,bottomBack}) {
     </div>
   );
 }
-function Sheet({show,onClose,title,children}) {
+function Sheet({show,onClose,title,children,footer}) {
   useEffect(()=>{if(show)return markSheetClosed;},[show]);
   if(!show) return null;
   return (
     <div style={{position:"fixed",inset:0,zIndex:400,display:"flex",flexDirection:"column",justifyContent:"flex-end"}} onClick={onClose}>
       <div style={{position:"absolute",inset:0,background:"rgba(0,0,0,0.5)"}}/>
-      <div onClick={e=>e.stopPropagation()} style={{position:"relative",background:C.bgSheet,borderRadius:"20px 20px 0 0",maxHeight:"92vh",display:"flex",flexDirection:"column",paddingBottom:"max(16px,env(safe-area-inset-bottom))"}}>
+      <div onClick={e=>e.stopPropagation()} style={{position:"relative",background:C.bgSheet,borderRadius:"20px 20px 0 0",maxHeight:"92vh",display:"flex",flexDirection:"column",paddingBottom:"calc(max(80px, var(--sab, env(safe-area-inset-bottom, 0px)) + 62px) + 8px)"}}>
         <div style={{display:"flex",justifyContent:"center",padding:"12px 0 0"}}><div style={{width:"36px",height:"4px",borderRadius:"2px",background:"#d1d5db"}}/></div>
         <div style={{display:"flex",alignItems:"center",justifyContent:"space-between",padding:"12px 20px 8px"}}>
           <div style={{fontSize:"1.1rem",fontWeight:700,color:C.text}}>{title}</div>
           <button onClick={onClose} style={{background:"#f3f4f6",border:"none",borderRadius:"50%",width:"32px",height:"32px",fontSize:"1.1rem",color:C.textSub,display:"flex",alignItems:"center",justifyContent:"center"}}>✕</button>
         </div>
-        <div style={{overflowY:"auto",flex:1,WebkitOverflowScrolling:"touch",padding:"0 20px 16px"}}>{children}</div>
+        <div style={{overflowY:"auto",flex:1,minHeight:0,WebkitOverflowScrolling:"touch",padding:"0 20px 16px"}}>{children}</div>
+        {/* Pinned footer. Primary actions placed here stay visible regardless of how
+            long the scrolling body gets — the same arrangement FeedAllSheet uses for
+            its step buttons. Bottom padding reserves room for the nav strip behind. */}
+        {footer&&<div style={{flexShrink:0,padding:"10px 20px 0",borderTop:`1px solid ${C.border}`,background:C.bgSheet}}>{footer}</div>}
       </div>
     </div>
   );
@@ -2608,7 +2612,18 @@ function StagePickerSheet({show,currentStage,onSelect,onClose}) {
   const ACTIVE_STAGES=["Seed","Seedling","Vegetative","Flowering","Fruiting","Harvesting"];
   const END_STAGES=["Done","Lost"];
   return(
-    <Sheet show={show} onClose={onClose} title="Change Stage">
+    <Sheet show={show} onClose={onClose} title="Change Stage" footer={chosen&&chosen!==currentStage?(
+      <div style={{display:"flex",flexDirection:"column",gap:10}}>
+        <div>
+          <div style={{fontSize:"0.78rem",fontWeight:600,color:C.textSub,marginBottom:"6px",letterSpacing:"0.04em",textTransform:"uppercase"}}>Date of change</div>
+          <input type="date" value={date} onChange={e=>setDate(e.target.value)} max={todayStr()}
+            style={{width:"100%",padding:"12px 14px",borderRadius:"10px",border:`1.5px solid ${C.border}`,fontSize:"16px",background:"white",outline:"none"}}/>
+        </div>
+        <button onClick={()=>{if(chosen&&date)onSelect(chosen,date);}} style={{background:END_STAGES.includes(chosen)?"#ef4444":C.green,color:"white",border:"none",borderRadius:"12px",padding:"14px",fontWeight:700,fontSize:"0.95rem",cursor:"pointer"}}>
+          {END_STAGES.includes(chosen)?`Mark as ${chosen}`:`Change to ${chosen}`}
+        </button>
+      </div>
+    ):null}>
       <div style={{display:"flex",flexDirection:"column",gap:"14px",paddingTop:"4px"}}>
         <div style={{display:"flex",flexDirection:"column",gap:"6px"}}>
           {ACTIVE_STAGES.map(s=>{
@@ -2642,18 +2657,6 @@ function StagePickerSheet({show,currentStage,onSelect,onClose}) {
             })}
           </div>
         </div>
-        {chosen&&chosen!==currentStage&&(
-          <>
-            <div>
-              <div style={{fontSize:"0.78rem",fontWeight:600,color:C.textSub,marginBottom:"6px",letterSpacing:"0.04em",textTransform:"uppercase"}}>Date of change</div>
-              <input type="date" value={date} onChange={e=>setDate(e.target.value)} max={todayStr()}
-                style={{width:"100%",padding:"12px 14px",borderRadius:"10px",border:`1.5px solid ${C.border}`,fontSize:"0.95rem",background:"white",outline:"none"}}/>
-            </div>
-            <button onClick={()=>{if(chosen&&date)onSelect(chosen,date);}} style={{background:END_STAGES.includes(chosen)?"#ef4444":C.green,color:"white",border:"none",borderRadius:"12px",padding:"14px",fontWeight:700,fontSize:"0.95rem",cursor:"pointer"}}>
-              {END_STAGES.includes(chosen)?`Mark as ${chosen}`:`Change to ${chosen}`}
-            </button>
-          </>
-        )}
       </div>
     </Sheet>
   );
