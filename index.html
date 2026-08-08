@@ -1733,13 +1733,13 @@ function DragReorderList({items,keyFn,rowHeight=64,onReorderPreview,onReorderCom
 }
 
 
-function DarkSheet({show,onClose,title,children,headerAction,footer}) {
+function DarkSheet({show,onClose,title,children,headerAction,footer,stableHeight,bodyRef}) {
   useEffect(()=>{if(show)return markSheetClosed;},[show]);
   if(!show) return null;
   return(
     <div style={{position:"fixed",inset:0,zIndex:350}}>
       <div onClick={onClose} style={{position:"absolute",inset:0,background:"rgba(0,0,0,0.6)"}}/>
-      <div onClick={e=>e.stopPropagation()} style={{position:"absolute",bottom:0,left:0,right:0,background:"#1a2b1c",borderRadius:"20px 20px 0 0",paddingBottom:"calc(max(80px, var(--sab, env(safe-area-inset-bottom, 0px)) + 62px) + 8px)",maxHeight:"90%",display:"flex",flexDirection:"column"}}>
+      <div onClick={e=>e.stopPropagation()} style={{position:"absolute",bottom:0,left:0,right:0,background:"#1a2b1c",borderRadius:"20px 20px 0 0",paddingBottom:"calc(max(80px, var(--sab, env(safe-area-inset-bottom, 0px)) + 62px) + 8px)",...(stableHeight?{height:"90%"}:{maxHeight:"90%"}),display:"flex",flexDirection:"column"}}>
         <div style={{display:"flex",justifyContent:"center",padding:"12px 0 0",flexShrink:0}}>
           <div style={{width:36,height:4,borderRadius:2,background:"rgba(255,255,255,0.2)"}}/>
         </div>
@@ -1754,7 +1754,7 @@ function DarkSheet({show,onClose,title,children,headerAction,footer}) {
           <button onClick={onClose} style={{background:"rgba(255,255,255,0.1)",border:"none",borderRadius:"50%",width:28,height:28,color:"rgba(232,245,233,0.6)",cursor:"pointer",display:"flex",alignItems:"center",justifyContent:"center",fontSize:"1rem"}}>✕</button>
           </div>
         </div>}
-        <div style={{overflowY:"auto",padding:"0 20px 8px",flex:1,minHeight:0,WebkitOverflowScrolling:"touch"}}>{children}</div>
+        <div ref={bodyRef} style={{overflowY:"auto",padding:"0 20px 8px",flex:1,minHeight:0,WebkitOverflowScrolling:"touch"}}>{children}</div>
         {/* Pinned footer, same contract as Sheet's: primary actions placed here stay
             put no matter how long the scrolling body gets. The sheet's own bottom
             padding already reserves the nav strip, so no extra reserve is needed. */}
@@ -2449,6 +2449,18 @@ function FeedLogSheet({show,crop,nutrients,onClose,onAddFeed,onUpdateSchedule,on
   const [saving,setSaving]=useState(false);
   // setSaving is async; this closes the double-submit window synchronously.
   const savingRef=useRef(false);
+  // Belt-and-suspenders alongside stableHeight: mounting the dilute row still
+  // changes the scroller's content height, and forcing a layout pass makes WebKit
+  // rebuild hit regions. Applied to the scroller, never the sheet — a transform on
+  // the sheet would become the containing block for any fixed-position child.
+  const scrollRef=useRef(null);
+  React.useLayoutEffect(()=>{
+    const el=scrollRef.current; if(!el) return;
+    const prev=el.style.transform;
+    el.style.transform="translateZ(0)";
+    void el.offsetHeight;
+    el.style.transform=prev;
+  },[isLiquid,askInterval,showDrop]);
   const [feedDate,setFeedDate]=useState(todayStr());
   const [feedTime,setFeedTime]=useState(()=>{const n=new Date();return`${String(n.getHours()).padStart(2,"0")}:${String(n.getMinutes()).padStart(2,"0")}`;});
   const getFeedDate=()=>{if(feedDate&&feedTime){const d=new Date(`${feedDate}T${feedTime}:00`);return isNaN(d)?ts():d.toISOString();}return ts();};
@@ -2525,7 +2537,7 @@ function FeedLogSheet({show,crop,nutrients,onClose,onAddFeed,onUpdateSchedule,on
     </DarkSheet>
   );
   return(
-    <DarkSheet show={show} onClose={()=>{reset();onClose();}} title="Log Feed" footer={
+    <DarkSheet show={show} onClose={()=>{reset();onClose();}} title="Log Feed" stableHeight bodyRef={scrollRef} footer={
       <div style={{display:"flex",flexDirection:"column"}}>
         <button onClick={handleSave} disabled={saving||!input.trim()} style={{background:saved?"rgba(34,197,94,0.15)":(saving||!input.trim())?"rgba(255,255,255,0.06)":C.green,border:saved?`1px solid ${C.green}`:"none",color:saved?C.green:(saving||!input.trim())?"rgba(232,245,233,0.25)":"white",borderRadius:"12px",padding:"14px",fontSize:"0.92rem",fontWeight:700,cursor:(saving||!input.trim())?"not-allowed":"pointer",transition:"all 0.25s"}}>{saved?"✓ Saved!":saving?"Saving…":"Save Feed Log"}</button>
       </div>
