@@ -2447,6 +2447,8 @@ function FeedLogSheet({show,crop,nutrients,onClose,onAddFeed,onUpdateSchedule,on
   // post-save "✓ Saved!" window so a stray second tap can't slip through to the
   // bottom-nav FAB once the sheet closes.
   const [saving,setSaving]=useState(false);
+  // setSaving is async; this closes the double-submit window synchronously.
+  const savingRef=useRef(false);
   const [feedDate,setFeedDate]=useState(todayStr());
   const [feedTime,setFeedTime]=useState(()=>{const n=new Date();return`${String(n.getHours()).padStart(2,"0")}:${String(n.getMinutes()).padStart(2,"0")}`;});
   const getFeedDate=()=>{if(feedDate&&feedTime){const d=new Date(`${feedDate}T${feedTime}:00`);return isNaN(d)?ts():d.toISOString();}return ts();};
@@ -2467,36 +2469,45 @@ function FeedLogSheet({show,crop,nutrients,onClose,onAddFeed,onUpdateSchedule,on
     setFeedDate(todayStr());
     setFeedTime(`${String(n.getHours()).padStart(2,"0")}:${String(n.getMinutes()).padStart(2,"0")}`);
   };
-  useEffect(()=>{if(!show)reset();},[show]);
+  useEffect(()=>{if(!show){savingRef.current=false;reset();}},[show]);
   const iStyle={background:"rgba(255,255,255,0.07)",border:"1.5px solid rgba(255,255,255,0.12)",borderRadius:"10px",padding:"11px 14px",fontSize:"16px",color:"white",outline:"none"};
   const selectN=n=>{setInput(n);setShowDrop(false);};
   const handleSave=async()=>{
-    if(saving||!input.trim())return;
+    if(savingRef.current||saving||!input.trim())return;
     const name=titleCase(input.trim());
     const qtyStr=qty?`${qty} ${unit}`:null;
     const waterStr=(isLiquid&&waterQty)?`${waterQty} ${waterUnit}`:null;
-    if(!schedules[name]){setAskInterval(true);return;}
+    // Dismiss before the branch: the schedule prompt swaps this sheet's contents,
+    // which is its own layout change and shouldn't happen with the keyboard up.
+    dismissKeyboard();
+    if(!schedules[name]){await keyboardSettled();setAskInterval(true);return;}
+    savingRef.current=true;
     setSaving(true);
     try{
-      await onAddFeed(crop.id,name,qtyStr,waterStr,null,getFeedDate());
+      await Promise.all([onAddFeed(crop.id,name,qtyStr,waterStr,null,getFeedDate()),keyboardSettled()]);
       if(onAddNutrient)onAddNutrient(name);
-      setSaved(true);setTimeout(()=>{reset();onClose();},800);
+      setSaved(true);setTimeout(()=>{savingRef.current=false;reset();onClose();},800);
     }catch(e){
+      savingRef.current=false;
       setSaving(false);
     }
   };
   const handleSaveWithInterval=async()=>{
-    if(saving)return;
+    if(savingRef.current||saving)return;
     const name=titleCase(input.trim());
     const qtyStr=qty?`${qty} ${unit}`:null;
     const waterStr=(isLiquid&&waterQty)?`${waterQty} ${waterUnit}`:null;
+    dismissKeyboard();
+    savingRef.current=true;
     setSaving(true);
     try{
+      await keyboardSettled();
       await onAddFeed(crop.id,name,qtyStr,waterStr,null,getFeedDate());
       if(intervalDays&&Number(intervalDays)>0)onUpdateSchedule(crop.id,name,{days:Number(intervalDays),qty:qty||"",unit,water:waterQty||"",waterUnit});
       if(onAddNutrient)onAddNutrient(name);
-      setSaved(true);setTimeout(()=>{reset();onClose();},800);
+      setSaved(true);setTimeout(()=>{savingRef.current=false;reset();onClose();},800);
     }catch(e){
+      savingRef.current=false;
       setSaving(false);
     }
   };
@@ -2509,7 +2520,7 @@ function FeedLogSheet({show,crop,nutrients,onClose,onAddFeed,onUpdateSchedule,on
           <input type="number" value={intervalDays} onChange={e=>setIntervalDays(e.target.value)} placeholder="e.g. 7" style={{...iStyle,width:"100%"}}/>
         </div>
         <button onClick={handleSaveWithInterval} disabled={saving||!intervalDays} style={{background:(saving||!intervalDays)?"rgba(255,255,255,0.06)":C.green,color:(saving||!intervalDays)?"rgba(232,245,233,0.25)":"white",border:"none",borderRadius:"12px",padding:"14px",fontSize:"0.92rem",fontWeight:700,cursor:(saving||!intervalDays)?"not-allowed":"pointer"}}>{saving?"Saving…":"Set Schedule & Save"}</button>
-        <button onClick={async()=>{if(saving)return;setSaving(true);const name=titleCase(input.trim());const qtyStr=qty?`${qty} ${unit}`:null;const waterStr=(isLiquid&&waterQty)?`${waterQty} ${waterUnit}`:null;try{await onAddFeed(crop.id,name,qtyStr,waterStr,null,getFeedDate());if(onAddNutrient)onAddNutrient(name);reset();onClose();}catch(e){setSaving(false);}}} disabled={saving} style={{background:"rgba(255,255,255,0.06)",border:"1px solid rgba(255,255,255,0.1)",borderRadius:"12px",padding:"13px",fontSize:"0.88rem",fontWeight:600,color:"rgba(232,245,233,0.6)",cursor:saving?"not-allowed":"pointer",opacity:saving?0.6:1}}>Save without a schedule</button>
+        <button onClick={async()=>{if(savingRef.current||saving)return;dismissKeyboard();savingRef.current=true;setSaving(true);const name=titleCase(input.trim());const qtyStr=qty?`${qty} ${unit}`:null;const waterStr=(isLiquid&&waterQty)?`${waterQty} ${waterUnit}`:null;try{await Promise.all([onAddFeed(crop.id,name,qtyStr,waterStr,null,getFeedDate()),keyboardSettled()]);if(onAddNutrient)onAddNutrient(name);savingRef.current=false;reset();onClose();}catch(e){savingRef.current=false;setSaving(false);}}} disabled={saving} style={{background:"rgba(255,255,255,0.06)",border:"1px solid rgba(255,255,255,0.1)",borderRadius:"12px",padding:"13px",fontSize:"0.88rem",fontWeight:600,color:"rgba(232,245,233,0.6)",cursor:saving?"not-allowed":"pointer",opacity:saving?0.6:1}}>Save without a schedule</button>
       </div>
     </DarkSheet>
   );
