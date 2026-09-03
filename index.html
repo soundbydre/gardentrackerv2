@@ -169,16 +169,40 @@ const sb = supabase.createClient(SUPABASE_URL, SUPABASE_KEY);
 
 const db2 = {
   // ── Gardens ──────────────────────────────────────────────────
+  // Returns a discriminated result, never a bare null. An empty `gardens` table and a
+  // read that never actually reached the user's rows look identical at the call site,
+  // and treating the second as the first drops an existing user into the onboarding
+  // wizard — which then creates a SECOND garden and repoints active_garden_id at it,
+  // leaving the real one orphaned and invisible.
+  //
+  // Under RLS the dangerous case is silent: the policies are scoped `to authenticated`,
+  // so a request without a valid JWT is not an error — PostgREST returns [] with
+  // error === null. Checking `error` alone is therefore not enough; we confirm there is
+  // a live session before we are willing to believe that "no rows" means "new user".
+  //   -> {ok:true,  garden}        garden found
+  //   -> {ok:true,  garden:null}   confirmed-authenticated read, genuinely no gardens
+  //   -> {ok:false, reason}        could not confirm; caller must NOT offer onboarding
   async getGarden(userId) {
     const [prefsResult, gardensResult] = await Promise.all([
       sb.from('user_preferences').select('active_garden_id').eq('user_id',userId).maybeSingle(),
       sb.from('gardens').select('*').eq('user_id',userId).order('created_at'),
     ]);
+    if(gardensResult.error) {
+      console.error('getGarden:',gardensResult.error);
+      return {ok:false, reason:'query'};
+    }
     const prefs = prefsResult.data;
     const gardens = gardensResult.data;
-    if(!gardens?.length) return null;
+    if(!gardens?.length) {
+      // Empty result: only trust it if we can prove the read was made as this user.
+      let session=null;
+      try { ({data:{session}} = await sb.auth.getSession()); }
+      catch(e) { console.error('getGarden session check:',e); return {ok:false, reason:'session'}; }
+      if(!session?.access_token || session.user?.id!==userId) return {ok:false, reason:'session'};
+      return {ok:true, garden:null};
+    }
     const id = prefs?.active_garden_id || gardens[0].id;
-    return gardens.find(g=>g.id===id) || gardens[0];
+    return {ok:true, garden: gardens.find(g=>g.id===id) || gardens[0]};
   },
   async createGarden(userId, name, zone, zip) {
     const {data,error} = await sb.from('gardens').insert({user_id:userId,name,zone,zip}).select().single();
@@ -430,10 +454,16 @@ const db2 = {
 };
 
 // ── Load all garden data on login ──────────────────────────────
+// Mirrors getGarden's contract instead of collapsing everything to null:
+//   -> {ok:true,  data}          loaded (data === null means confirmed new user)
+//   -> {ok:false, reason}        load failed; caller shows a retry screen, NOT the wizard
 async function dbLoad(userId) {
   try {
-    const garden = await db2.getGarden(userId);
-    if(!garden) return null;
+    const res = await db2.getGarden(userId);
+    if(!res.ok) return {ok:false, reason:res.reason};
+    const garden = res.garden;
+    // Confirmed-authenticated read that found nothing: a genuinely new user.
+    if(!garden) return {ok:true, data:null};
     const [locs, crops, todos, prefs] = await Promise.all([
       db2.getLocations(garden.id),
       db2.getCrops(garden.id),
@@ -456,7 +486,7 @@ async function dbLoad(userId) {
       return c;
     });
 
-    return {
+    return {ok:true, data:{
       _gardenId: garden.id,
       settings: {gardenName:garden.name, zone:garden.zone, zip:garden.zip},
       locations: locationNames,
@@ -467,8 +497,10 @@ async function dbLoad(userId) {
       crop_names: prefs?.crop_names || [],
       varieties: prefs?.varieties || {},
       container_sizes: prefs?.container_sizes || [],
-    };
-  } catch(e) { console.error('dbLoad:',e); return null; }
+    }};
+  // A thrown error here (network drop mid-load, etc.) is a failure to load, NOT
+  // evidence that the user has no garden. Never let it fall through to onboarding.
+  } catch(e) { console.error('dbLoad:',e); return {ok:false, reason:'exception'}; }
 }
 
 // ── Design Tokens ──────────────────────────────────────────────
@@ -4497,6 +4529,11 @@ function App() {
 
   // ── Garden state - always start empty, filled by Supabase load ─
   const [dbLoaded,setDbLoaded]=useState(false);
+  // Non-null when the load could not be confirmed. Gates the onboarding wizard so a
+  // failed read can never be mistaken for "this user has no garden yet".
+  const [loadError,setLoadError]=useState(null);
+  // Bumped by the Retry button to re-run the load effect.
+  const [loadAttempt,setLoadAttempt]=useState(0);
   const [gardenId,setGardenId]=useState(null);
   const [settings,setSettings]   = useState(null);
   const [locations,setLocations] = useState([]);
@@ -4516,11 +4553,19 @@ function App() {
       setDbLoaded(false);setGardenId(null);setSettings(null);
       setLocations([]);setLocationMeta({});setTodos([]);
       setNutrients(DEFAULT_NUTRIENTS);setCropNames(DEFAULT_CROPS);
-      setVarieties({});
+      setVarieties({});setLoadError(null);
       return;
     }
-    setDbLoaded(false);
-    dbLoad(user.id).then(row=>{
+    setDbLoaded(false);setLoadError(null);
+    dbLoad(user.id).then(res=>{
+      if(!res.ok){
+        // Could not confirm what this user has. Show the retry screen rather than
+        // letting an existing garden look like a fresh install.
+        setLoadError(res.reason||'unknown');
+        setDbLoaded(true);
+        return;
+      }
+      const row=res.data;
       if(row){
         if(row._gardenId)      {setGardenId(row._gardenId);console.log('gardenId set to:',row._gardenId);}
         if(row.settings)       setSettings(row.settings);
@@ -4535,7 +4580,7 @@ function App() {
       }
       setDbLoaded(true);
     });
-  },[user?.id]);
+  },[user?.id,loadAttempt]);
 
   // No auto-save timer in v2 — every mutation writes directly to Supabase
 
@@ -5092,6 +5137,21 @@ function App() {
   if(isPasswordReset) return <PasswordResetScreen onDone={()=>{setIsPasswordReset(false);window.history.replaceState(null,"",window.location.pathname);}}/>;
   if(!user) return <AuthScreen onAuth={u=>setUser(u)}/>;
   if(!dbLoaded) return <div style={{width:"100%",height:"100%",background:C.bg,display:"flex",flexDirection:"column",alignItems:"center",justifyContent:"center",gap:"12px"}}><div style={{fontSize:"2.5rem"}}>🌿</div><div style={{fontSize:"0.85rem",color:"rgba(255,255,255,0.4)"}}>Loading your garden...</div></div>;
+  // MUST come before the !settings wizard gate below. If we could not confirm what this
+  // user has, offering to "create a garden" would orphan the one they already own.
+  if(loadError) return (
+    <div style={{width:"100%",height:"100%",background:C.bg,display:"flex",flexDirection:"column",alignItems:"center",justifyContent:"center",gap:"14px",padding:"0 32px",textAlign:"center"}}>
+      <div style={{fontSize:"2.5rem"}}>🌱</div>
+      <div style={{fontSize:"1.05rem",fontWeight:700,color:"white"}}>Couldn't load your garden</div>
+      <div style={{fontSize:"0.85rem",color:"rgba(232,245,233,0.5)",lineHeight:1.6,maxWidth:320}}>
+        {loadError==="session"
+          ? "Your session may have expired. Your garden is safe — sign in again to get back to it."
+          : "We couldn't reach your garden data. Your garden is safe — this is a connection problem, not lost data."}
+      </div>
+      <button onClick={()=>{setLoadError(null);setLoadAttempt(n=>n+1);}} style={{marginTop:4,width:"100%",maxWidth:280,background:C.green,border:"none",borderRadius:"14px",padding:"15px",fontSize:"0.95rem",fontWeight:700,color:"white",cursor:"pointer"}}>Retry</button>
+      <button onClick={async()=>{await sb.auth.signOut();setUser(null);}} style={{width:"100%",maxWidth:280,background:"rgba(255,255,255,0.06)",border:"1px solid rgba(255,255,255,0.1)",borderRadius:"14px",padding:"13px",fontSize:"0.88rem",fontWeight:600,color:"rgba(232,245,233,0.6)",cursor:"pointer"}}>Sign out</button>
+    </div>
+  );
   if(!settings){
     return <Wizard onComplete={async(s,addCrop)=>{
       const newSettings={gardenName:s.gardenName,zone:s.zone,zip:s.zip};
