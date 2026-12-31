@@ -160,8 +160,19 @@ function useKeyboardInset() {
 
 
 // ── Supabase ────────────────────────────────────────────────────
-const SUPABASE_URL = "https://rqhubsgsifmgbsadzrsi.supabase.co";
-const SUPABASE_KEY = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InJxaHVic2dzaWZtZ2JzYWR6cnNpIiwicm9sZSI6ImFub24iLCJpYXQiOjE3Nzg4MDg1MjAsImV4cCI6MjA5NDM4NDUyMH0.NUcspYWYgxjPF7-p3ExzfLk6Gn6NOuvXzg18AJCeiI4";
+// Live site = soundbydre.github.io/gardentrackerv2/ ; anywhere else (test repo, localhost) uses the TEST database.
+const IS_TEST = !(location.hostname === "soundbydre.github.io" && location.pathname.startsWith("/gardentrackerv2/"));
+const SUPABASE_URL = IS_TEST ? "https://ypcsejapypjkrmismasq.supabase.co" : "https://rqhubsgsifmgbsadzrsi.supabase.co";
+const SUPABASE_KEY = IS_TEST ? "sb_publishable_CTq6MJC1qun_vtfvTincng_8HFvJHN8" : "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InJxaHVic2dzaWZtZ2JzYWR6cnNpIiwicm9sZSI6ImFub24iLCJpYXQiOjE3Nzg4MDg1MjAsImV4cCI6MjA5NDM4NDUyMH0.NUcspYWYgxjPF7-p3ExzfLk6Gn6NOuvXzg18AJCeiI4";
+const LS_NS = IS_TEST ? "garden-test:" : "garden:"; // keeps test and live saved data apart in the browser
+if (IS_TEST) {
+  document.title = "Garden Tracker TEST";
+  document.querySelector('meta[name="apple-mobile-web-app-title"]')?.setAttribute("content", "GT Test");
+  const b = document.createElement("div");
+  b.textContent = "TEST";
+  b.style.cssText = "position:fixed;top:calc(env(safe-area-inset-top) + 4px);left:50%;transform:translateX(-50%);z-index:99999;background:#e0457b;color:#fff;font:700 11px Figtree,sans-serif;padding:2px 10px;border-radius:10px;pointer-events:none;letter-spacing:1px";
+  document.body.appendChild(b);
+}
 const sb = supabase.createClient(SUPABASE_URL, SUPABASE_KEY);
 
 // ── v2 Direct-write DB layer ────────────────────────────────────
@@ -985,7 +996,7 @@ function Wizard({onComplete,onImportV1FromWizard}) {
               try{
                 const d=JSON.parse(ev.target.result);
                 if(d.crops&&d.settings&&d.locations) onImportV1FromWizard(d);
-                else alert("This doesn't look like a V1 backup file.");
+                else alert("This doesn't look like a Garden Tracker backup file.");
               }catch(err){alert("Invalid file — couldn't parse JSON.");}
             };
             r.readAsText(f);e.target.value="";
@@ -1090,7 +1101,7 @@ function Wizard({onComplete,onImportV1FromWizard}) {
 
 
 
-function SettingsPanel({show,settings,locations,locationMeta,crops,user,syncing,onSave,onSignOut,onClose,onExport,onImport,onImportV1,onDirtyChange}) {
+function SettingsPanel({show,settings,locations,locationMeta,crops,user,syncing,onSave,onSignOut,onClose,onExport,onImport,onDirtyChange}) {
   const [name,setName]=useState(settings?.gardenName||"");
   const [zip,setZip]=useState(settings?.zip||"");
   const [zone,setZone]=useState(settings?.zone||"");
@@ -1299,25 +1310,23 @@ function SettingsPanel({show,settings,locations,locationMeta,crops,user,syncing,
                 <input type="file" accept=".json" style={{display:"none"}} onChange={e=>{const f=e.target.files[0];if(!f)return;const r=new FileReader();r.onload=ev=>{try{const d=JSON.parse(ev.target.result);if(d.crops&&d.settings)onImport(d);}catch(err){alert("Invalid backup file");}};r.readAsText(f);e.target.value="";}}/>
               </label>
             </div>
-            <label style={{display:"block",width:"100%",background:"rgba(251,191,36,0.08)",border:"1px solid rgba(251,191,36,0.2)",borderRadius:"10px",padding:"10px",fontSize:"0.82rem",fontWeight:700,color:"#fbbf24",cursor:"pointer",textAlign:"center",marginBottom:8}}>
-              ⬆ Import from V1 (Convert)
-              <input type="file" accept=".json" style={{display:"none"}} onChange={e=>{const f=e.target.files[0];if(!f)return;const r=new FileReader();r.onload=ev=>{try{const d=JSON.parse(ev.target.result);if(d.crops&&d.settings&&d.locations)onImportV1(d);else alert("This doesn't look like a V1 backup file.");}catch(err){alert("Invalid file — couldn't parse JSON.");}};r.readAsText(f);e.target.value="";}}/>
-            </label>
+            {(()=>{try{return !!localStorage.getItem(`${LS_NS}snapshot:${user.id}`);}catch(e){return false;}})()&&(
             <button onClick={()=>{
               try{
-                const snap=localStorage.getItem(`garden:snapshot:${user.id}`);
+                const snap=localStorage.getItem(`${LS_NS}snapshot:${user.id}`);
                 if(!snap){alert("No auto-snapshot found.");return;}
                 const d=JSON.parse(snap);
                 const savedAt=new Date(d.savedAt).toLocaleString();
                 const cropCount=d.payload?.crops?.length||0;
-                if(window.confirm(`Restore auto-snapshot from ${savedAt}?\n${cropCount} crops found.\n\nThis will replace your current data.`)){
-                  onImport(d.payload);
+                if(window.confirm(`Undo your last import?\n\nThis puts back the garden as it was on ${savedAt} (${cropCount} crops), replacing what's there now.`)){
+                  onImport(d.payload,{alreadyConfirmed:true}); // the undo prompt above is the only confirmation
                 }
               }catch(e){alert("Snapshot restore failed.");}
             }} style={{width:"100%",background:"rgba(251,191,36,0.08)",border:"1px solid rgba(251,191,36,0.2)",borderRadius:"10px",padding:"10px",fontSize:"0.82rem",fontWeight:700,color:"#fbbf24",cursor:"pointer",marginBottom:8}}>
-              🔄 Restore Auto-Snapshot
+              ↩ Undo Last Import
             </button>
-            <div style={{fontSize:"0.68rem",color:"rgba(232,245,233,0.25)",lineHeight:1.5}}>Export saves all your crops to a JSON file. Auto-snapshots are saved automatically after each successful sync.</div>
+            )}
+            <div style={{fontSize:"0.68rem",color:"rgba(232,245,233,0.25)",lineHeight:1.5}}>Export saves your whole garden to a file. Import replaces this garden with a backup file. Before each import, this device keeps a copy of your garden so you can undo it.</div>
           </div>
           )}
 
@@ -4947,6 +4956,7 @@ function App() {
     // A sheet that just closed can leave its dismissing tap landing on the nav
     // behind it. Ignore nav taps in that window — a deliberate tap is never this fast.
     if(sheetJustClosed()) return;
+    setShowSeasonSummary(false);
     const formOpen = view==="addCrop" || view==="editCrop";
     const settingsOpenDirty = view==="settings" && settingsDirty;
     if(formOpen) {
@@ -4962,7 +4972,7 @@ function App() {
   const navigate = (v) => { setPrevView(view); setView(v); };
   const [selLoc,setSelLoc]         = useState(null);
   const [selLocSheet,setSelLocSheet] = useState(null);
-  const [density,setDensity]       = useState(()=>localStorage.getItem("garden:density")||"comfortable");
+  const [density,setDensity]       = useState(()=>localStorage.getItem(LS_NS+"density")||"comfortable");
   const [dashFeedCrop,setDashFeedCrop] = useState(null);
   const [searchQuery,setSearchQuery] = useState("");
   const [locSorts,setLocSorts]     = useState({});
@@ -4972,6 +4982,8 @@ function App() {
   const [flatSort,setFlatSort]       = useState("az");
   const [showHarvests,setShowHarvests] = useState(false);
   const [showSeasonSummary,setShowSeasonSummary] = useState(false);
+  const [summaryOpen,setSummaryOpen] = useState({}); // which Season Summary detail sections are expanded
+  const toggleSummarySection=k=>setSummaryOpen(o=>({...o,[k]:!o[k]}));
   const [showArchivedYear,setShowArchivedYear] = useState(null); // year number or null
   const [summaryYear,setSummaryYear] = useState(new Date().getFullYear());
   const [expandedWeatherDay,setExpandedWeatherDay] = useState(null);
@@ -5004,17 +5016,17 @@ function App() {
       return;
     }
     // (b) Save a recovery snapshot of the CURRENT garden before the destructive phase.
-    // Uses the same {savedAt,payload} shape + key that "Restore Auto-Snapshot" reads,
+    // Uses the same {savedAt,payload} shape + key that "Undo Last Import" in Settings reads,
     // so a failed/partial import can be rolled back from Settings.
     try{
       const preImportPayload={version:2,exportedAt:new Date().toISOString(),settings,locations,locationMeta,crops,todos,nutrients,cropNames,varieties,containerSizes};
-      localStorage.setItem(`garden:snapshot:${userId}`,JSON.stringify({savedAt:new Date().toISOString(),payload:preImportPayload}));
+      localStorage.setItem(`${LS_NS}snapshot:${userId}`,JSON.stringify({savedAt:new Date().toISOString(),payload:preImportPayload}));
     }catch(snapErr){console.warn("Pre-import snapshot failed:",snapErr);}
     const overlay=document.createElement("div");
     overlay.style.cssText="position:fixed;inset:0;z-index:9999;background:rgba(14,21,14,0.95);display:flex;flex-direction:column;align-items:center;justify-content:center;gap:16px;font-family:Figtree,sans-serif;";
     const titleEl=document.createElement("div");
     titleEl.style.cssText="color:#4ade80;font-size:1.1rem;font-weight:700;";
-    titleEl.textContent="Importing V1 Data…";
+    titleEl.textContent="Restoring backup…";
     const statusEl=document.createElement("div");
     statusEl.style.cssText="color:rgba(232,245,233,0.7);font-size:0.85rem;max-width:280px;text-align:center;";
     overlay.appendChild(titleEl);overlay.appendChild(statusEl);
@@ -5067,6 +5079,7 @@ function App() {
           days_to_maturity:c.daysToMaturity?Number(c.daysToMaturity):null,
           succession_days:c.successionDays?Number(c.successionDays):null,
           color:c.color||null,archived:c.archived||false,final_note:c.finalNote||null,
+          icon:c.icon||null,label:c.label||null,
         }).select().single();
         if(cropErr||!cropRow){console.error("crop insert error",cropErr);continue;}
         const cropId=cropRow.id;
@@ -5074,7 +5087,7 @@ function App() {
         // Stage history
         const sh=c.stageHistory||[];
         for(const s of sh){
-          await sb.from('stage_history').insert({crop_id:cropId,stage:s.stage,date:s.date||c.seedDate,in_container:c.inContainer||false,container_size:c.containerSize||null,location_id:locId,is_transplant:false});
+          await sb.from('stage_history').insert({crop_id:cropId,stage:s.stage,date:s.date||c.seedDate,in_container:s.inContainer??c.inContainer??false,container_size:s.containerSize??c.containerSize??null,location_id:locId,is_transplant:!!s.transplant});
         }
         if(sh.length===0&&c.seedDate){
           await sb.from('stage_history').insert({crop_id:cropId,stage:c.stage||"Seed",date:c.seedDate,in_container:c.inContainer||false,container_size:c.containerSize||null,location_id:locId,is_transplant:false});
@@ -5129,7 +5142,7 @@ function App() {
     }catch(err){
       console.error("V1 import error:",err);
       if(overlay.parentNode) document.body.removeChild(overlay);
-      alert("Import failed: "+err.message+"\n\nYour previous data may have been partially cleared. A snapshot of your garden was saved just before this import — you can recover it from Settings → Restore Auto-Snapshot.");
+      alert("Import failed: "+err.message+"\n\nYour previous data may have been partially cleared. A snapshot of your garden was saved just before this import — you can recover it from Settings → Undo Last Import.");
     }
   };
 
@@ -5601,6 +5614,8 @@ function App() {
         </div>
       )}
 
+      {/* ── Middle area: scrollable body, plus the Season Summary panel layered over it ── */}
+      <div style={{flex:1,minHeight:0,position:"relative",display:"flex",flexDirection:"column"}}>
       {/* ── Scrollable body ── */}
       <div style={{flex:1,minHeight:0,overflowY:"auto",overflowX:"hidden",WebkitOverflowScrolling:"touch",paddingBottom:"16px"}}>
         <div style={{padding:"0 14px",display:"flex",flexDirection:"column",gap:"10px"}}>
@@ -5757,8 +5772,24 @@ function App() {
             const yearCrops=crops.filter(c=>c.seedDate&&c.seedDate.startsWith(`${yr}-`)||
               (c.seedDate&&c.seedDate<`${yr+1}-01-01`&&(!c.archived||(c.stageHistory||[]).some(s=>s.date&&s.date.startsWith(`${yr}-`)))));
             const activeDuringYear=crops.filter(c=>c.seedDate&&c.seedDate<`${yr+1}-01-01`);
-            const startedThisYear=crops.filter(c=>c.seedDate&&inYear(c.seedDate)).length;
-            const lostThisYear=crops.filter(c=>c.stage==="Lost"&&(c.stageHistory||[]).some(s=>s.stage==="Lost"&&inYear(s.date))).length;
+            // A crop belongs to every year it was growing: from its start date until it was
+            // finished (its last logged activity) — or through today if it's still active.
+            // So garlic planted in October counts in that year and the next.
+            const lastActivity=c=>[c.seedDate,...(c.stageHistory||[]).map(x=>x.date),...(c.waterLog||[]).map(x=>x.date),
+              ...(c.feedLog||[]).map(x=>x.date),...(c.harvests||[]).map(x=>x.date),...(c.notes||[]).map(x=>x.date)]
+              .filter(Boolean).map(d=>String(d).slice(0,10)).sort().pop();
+            const grewInYear=c=>{
+              if(!c.seedDate||c.seedDate.slice(0,10)>`${yr}-12-31`) return false;
+              if(!c.archived) return true;
+              return (lastActivity(c)||c.seedDate.slice(0,10))>=`${yr}-01-01`;
+            };
+            const grownList=crops.filter(grewInYear).sort((a,b)=>(a.seedDate||"").localeCompare(b.seedDate||""));
+            const startedThisYear=grownList.length;
+            // Lost crops: by the Lost stage date, or by start date when no Lost stage entry was recorded
+            const isLostThisYear=c=>c.stage==="Lost"&&((c.stageHistory||[]).some(s=>s.stage==="Lost")
+              ?(c.stageHistory||[]).some(s=>s.stage==="Lost"&&inYear(s.date))
+              :!!(c.seedDate&&inYear(c.seedDate)));
+            const lostThisYear=crops.filter(isLostThisYear).length;
             // Crops archived (Done or Lost) with their final stage change in this year
             const archivedThisYear=crops.filter(c=>c.archived&&(c.stageHistory||[]).length&&inYear(c.stageHistory[c.stageHistory.length-1].date));
             // Water logs this year
@@ -5785,101 +5816,196 @@ function App() {
             });
             const harvestRows=Object.values(harvestByKey).sort((a,b)=>b.total-a.total);
             const totalHarvestLogs=harvestRows.reduce((n,r)=>n+r.count,0);
+            // ── Rule-based recap (no AI): pulls highlights and lessons from end-of-crop notes ──
+            const startedList=grownList;
+            const stillGrowing=grownList.filter(c=>!c.archived).length;
+            const madeItPct=grownList.length?Math.round(100*(1-Math.min(lostThisYear,grownList.length)/grownList.length)):null;
+            const cropLabel=c=>c.variety?`${c.name} (${c.variety})`:c.name;
+            const sentences=t=>(t||"").replace(/\s+/g," ").trim().split(/(?<=[.!?])\s+/).filter(Boolean);
+            const clip=t=>t.length>170?t.slice(0,167).trimEnd()+"…":t;
+            // Group identical crop+note rows (e.g. two pots of the same bean) so they show once with ×N
+            const groupRows=rows=>{const m=new Map();rows.forEach(r=>{const k=r.label+"::"+r.text;if(m.has(k))m.get(k).n++;else m.set(k,{...r,n:1});});return [...m.values()];};
+            const lostRows=groupRows(crops.filter(isLostThisYear)
+              .map(c=>({c,label:cropLabel(c),text:clip(sentences(c.finalNote)[0]||""),sub:c.seedDate?`Started ${fmtDate(c.seedDate)}`:""})));
+            const finishedThisYear=archivedThisYear.filter(c=>c.stage!=="Lost");
+            const GOOD_RE=/grew well|grow well|productive|delicious|impressive|great|tasty|loved|best|did well|good (amount|harvest|yield)/i;
+            const LESSON_RE=/next (time|year|season)|earlier|later|don[’']?t|do not|too (many|much|close|thick|small)|thin|spac|instead|should|would try|consider/i;
+            const pickSentence=(c,re)=>{const hit=sentences(c.finalNote).find(x=>re.test(x));return hit?clip(hit):null;};
+            // A "went well" sentence must be positive and not also a lesson or a negation
+            const pickGood=c=>{const hit=sentences(c.finalNote).find(x=>GOOD_RE.test(x)&&!LESSON_RE.test(x)&&!/n[’']t|\bnot\b|\bnever\b/i.test(x));return hit?clip(hit):null;};
+            const wentWell=groupRows(finishedThisYear.map(c=>({c,label:cropLabel(c),text:pickGood(c)})).filter(r=>r.text));
+            const lessons=groupRows(finishedThisYear.map(c=>({c,label:cropLabel(c),text:pickSentence(c,LESSON_RE)})).filter(r=>r.text));
+            // Care highlights
+            const MONTHS=["January","February","March","April","May","June","July","August","September","October","November","December"];
+            const waterByMonth=Array(12).fill(0);
+            crops.forEach(c=>(c.waterLog||[]).forEach(w=>{if(!w.auto&&inYear(w.date))waterByMonth[Number(w.date.slice(5,7))-1]++;}));
+            const peakWaterMonth=waterByMonth.some(n=>n>0)?waterByMonth.indexOf(Math.max(...waterByMonth)):null;
+            const nutrientCounts={};
+            crops.forEach(c=>(c.feedLog||[]).filter(f=>inYear(f.date)&&f.nutrient).forEach(f=>{
+              const k=f.nutrient.trim().toLowerCase();if(!nutrientCounts[k])nutrientCounts[k]={name:f.nutrient.trim(),n:0};nutrientCounts[k].n++;}));
+            const topNutrients=Object.values(nutrientCounts).sort((a,b)=>b.n-a.n).slice(0,2);
+            const finishedNoHarvest=finishedThisYear.filter(c=>!(c.harvests||[]).length).length;
             // Stats for inline card preview
             const hasAnyData=startedThisYear>0||totalWaterings>0||totalFeedings>0||totalHarvestLogs>0;
-            if(!hasAnyData) return null;
+            if(!hasAnyData&&!showSeasonSummary) return null; // keep the panel open even if the chosen year is empty
             const availableYears=[...new Set(crops.map(c=>c.seedDate?.slice(0,4)).filter(Boolean).map(Number))].sort((a,b)=>b-a);
             const currentYear=new Date().getFullYear();
             if(!availableYears.includes(currentYear)) availableYears.unshift(currentYear);
             return(
               <>
-                <button onClick={()=>setShowSeasonSummary(true)} style={{width:"100%",background:"rgba(255,255,255,0.04)",border:"1px solid rgba(255,255,255,0.07)",borderRadius:"14px",padding:"13px 14px",cursor:"pointer",textAlign:"left"}}>
-                  <div style={{display:"flex",alignItems:"center",justifyContent:"space-between",marginBottom:10}}>
-                    <div style={{fontSize:"0.62rem",fontWeight:700,letterSpacing:"0.12em",textTransform:"uppercase",color:"rgba(134,239,172,0.5)"}}>Season Summary · {yr}</div>
-                    <span style={{fontSize:"0.72rem",color:"rgba(232,245,233,0.3)"}}>view all ›</span>
-                  </div>
-                  <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:"8px"}}>
-                    <div style={{background:"rgba(255,255,255,0.04)",borderRadius:"10px",padding:"8px 10px"}}>
-                      <div style={{fontSize:"1.2rem",fontWeight:700,color:"white",lineHeight:1}}>{startedThisYear}</div>
-                      <div style={{fontSize:"0.68rem",color:"rgba(232,245,233,0.4)",marginTop:3}}>Crops started</div>
-                    </div>
-                    <div style={{background:"rgba(255,255,255,0.04)",borderRadius:"10px",padding:"8px 10px"}}>
-                      <div style={{fontSize:"1.2rem",fontWeight:700,color:"white",lineHeight:1}}>{totalWaterings}</div>
-                      <div style={{fontSize:"0.68rem",color:"rgba(232,245,233,0.4)",marginTop:3}}>Waterings logged</div>
-                    </div>
-                    <div style={{background:"rgba(255,255,255,0.04)",borderRadius:"10px",padding:"8px 10px"}}>
-                      <div style={{fontSize:"1.2rem",fontWeight:700,color:"white",lineHeight:1}}>{totalFeedings}</div>
-                      <div style={{fontSize:"0.68rem",color:"rgba(232,245,233,0.4)",marginTop:3}}>Feedings logged</div>
-                    </div>
-                    <div style={{background:"rgba(255,255,255,0.04)",borderRadius:"10px",padding:"8px 10px"}}>
-                      <div style={{fontSize:"1.2rem",fontWeight:700,color:totalHarvestLogs>0?"rgba(134,239,172,0.9)":"white",lineHeight:1}}>{totalHarvestLogs}</div>
-                      <div style={{fontSize:"0.68rem",color:"rgba(232,245,233,0.4)",marginTop:3}}>Harvests logged</div>
-                    </div>
-                  </div>
+                <button onClick={()=>{setSummaryYear(currentYear);setShowSeasonSummary(true);}} style={{width:"100%",display:"flex",alignItems:"center",gap:12,background:"rgba(255,255,255,0.04)",border:"1px solid rgba(255,255,255,0.07)",borderRadius:"14px",padding:"13px 14px",cursor:"pointer",textAlign:"left"}}>
+                  <span style={{width:34,height:34,borderRadius:"10px",background:"rgba(34,197,94,0.12)",border:"1px solid rgba(34,197,94,0.2)",display:"flex",alignItems:"center",justifyContent:"center",fontSize:"1.05rem",flexShrink:0}}>📊</span>
+                  <span style={{flex:1,fontSize:"0.95rem",fontWeight:600,color:"rgba(232,245,233,0.9)"}}>Season Summary</span>
+                  <span style={{color:"rgba(255,255,255,0.3)",fontSize:"1rem"}}>›</span>
                 </button>
 
-                {/* Season Summary sheet */}
+                {/* Season Summary: full-screen view */}
                 {showSeasonSummary&&(
-                  <div style={{position:"fixed",inset:0,zIndex:300}}>
-                    <div onClick={()=>setShowSeasonSummary(false)} style={{position:"absolute",inset:0,background:"rgba(0,0,0,0.6)"}}/>
-                    <div
-                      onClick={e=>e.stopPropagation()}
-                      style={{position:"absolute",bottom:"calc(max(80px, var(--sab, env(safe-area-inset-bottom, 0px)) + 62px))",left:0,right:0,background:"#1a2b1c",borderRadius:"20px 20px 0 0",paddingBottom:"16px",maxHeight:"calc(100% - max(120px, env(safe-area-inset-top) + 90px) - max(80px, var(--sab, env(safe-area-inset-bottom, 0px)) + 62px))",display:"flex",flexDirection:"column",boxShadow:"0 -8px 30px rgba(0,0,0,0.4)"}}>
-                      {/* Sheet header with year selector */}
-                      <div style={{padding:"16px 18px 14px",flexShrink:0,borderBottom:"1px solid rgba(255,255,255,0.07)"}}>
-                        <div style={{width:36,height:4,borderRadius:2,background:"rgba(255,255,255,0.2)",margin:"0 auto 16px"}}/>
-                        <div style={{display:"flex",alignItems:"center",justifyContent:"space-between"}}>
-                          <div style={{fontSize:"1.1rem",fontWeight:700,color:"white"}}>Season Summary</div>
-                          <div style={{display:"flex",alignItems:"center",gap:8}}>
-                            {/* Year selector */}
-                          <div style={{display:"flex",alignItems:"center",gap:2,background:"rgba(255,255,255,0.07)",borderRadius:"10px",padding:"3px"}}>
-                            <button onClick={()=>setSummaryYear(y=>Math.max(y-1,availableYears[availableYears.length-1]))} style={{width:28,height:28,borderRadius:"8px",background:"none",border:"none",color:"rgba(232,245,233,0.5)",cursor:"pointer",fontSize:"1rem",display:"flex",alignItems:"center",justifyContent:"center"}}>‹</button>
-                            <span style={{fontSize:"0.9rem",fontWeight:700,color:"white",minWidth:36,textAlign:"center"}}>{summaryYear}</span>
-                            <button onClick={()=>setSummaryYear(y=>Math.min(y+1,currentYear))} disabled={summaryYear>=currentYear} style={{width:28,height:28,borderRadius:"8px",background:"none",border:"none",color:summaryYear>=currentYear?"rgba(232,245,233,0.15)":"rgba(232,245,233,0.5)",cursor:summaryYear>=currentYear?"default":"pointer",fontSize:"1rem",display:"flex",alignItems:"center",justifyContent:"center"}}>›</button>
-                          </div>
-                          {/* Close button */}
-                          <button onClick={()=>setShowSeasonSummary(false)} style={{width:30,height:30,borderRadius:"50%",background:"rgba(255,255,255,0.08)",border:"1px solid rgba(255,255,255,0.1)",display:"flex",alignItems:"center",justifyContent:"center",cursor:"pointer",color:"rgba(232,245,233,0.5)",fontSize:"1rem",flexShrink:0}}>×</button>
-                          </div>
+                  <div style={{position:"absolute",inset:0,zIndex:5,display:"flex",flexDirection:"column",background:C.bg,fontFamily:F.sans,borderTop:"1px solid rgba(255,255,255,0.07)"}}>
+                    {/* Header: title, year selector, close */}
+                    <div style={{padding:"12px 14px 10px",flexShrink:0,display:"flex",alignItems:"center",justifyContent:"space-between",gap:10,borderBottom:"1px solid rgba(255,255,255,0.07)"}}>
+                      <h1 style={{fontFamily:F.serif,fontSize:"1.4rem",margin:0,color:"white",fontWeight:700,lineHeight:1.1,whiteSpace:"nowrap"}}>Season Summary</h1>
+                      <div style={{display:"flex",alignItems:"center",gap:8}}>
+                        <div style={{display:"flex",alignItems:"center",gap:2,background:"rgba(255,255,255,0.07)",borderRadius:"10px",padding:"3px"}}>
+                          <button aria-label="Previous year" onClick={()=>setSummaryYear(y=>Math.max(y-1,availableYears[availableYears.length-1]))} style={{width:30,height:30,borderRadius:"8px",background:"none",border:"none",color:"rgba(232,245,233,0.6)",cursor:"pointer",fontSize:"1.05rem"}}>‹</button>
+                          <span style={{fontSize:"0.95rem",fontWeight:700,color:"white",minWidth:40,textAlign:"center"}}>{summaryYear}</span>
+                          <button aria-label="Next year" onClick={()=>setSummaryYear(y=>Math.min(y+1,currentYear))} disabled={summaryYear>=currentYear} style={{width:30,height:30,borderRadius:"8px",background:"none",border:"none",color:summaryYear>=currentYear?"rgba(232,245,233,0.15)":"rgba(232,245,233,0.6)",cursor:summaryYear>=currentYear?"default":"pointer",fontSize:"1.05rem"}}>›</button>
                         </div>
                       </div>
+                    </div>
 
-                      <div style={{flex:1,overflowY:"auto",padding:"14px 18px 16px",display:"flex",flexDirection:"column",gap:14}}>
-
-                        {/* Overview stats */}
-                        <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:8}}>
-                          {[
-                            {label:"Crops started",val:startedThisYear,color:"white"},
-                            {label:"Crops lost",val:lostThisYear,color:lostThisYear>0?"#f87171":"white"},
-                            {label:"Waterings",val:totalWaterings,color:"white"},
-                            {label:"Feedings",val:totalFeedings,color:"white"},
-                            {label:"Rain days",val:totalRainDays,color:totalRainDays>0?"#93c5fd":"white"},
-                            {label:"Harvests",val:totalHarvestLogs,color:totalHarvestLogs>0?"rgba(134,239,172,0.9)":"white"},
-                          ].map((s,i)=>(
-                            <div key={i} style={{background:"rgba(255,255,255,0.05)",borderRadius:"12px",padding:"10px 12px"}}>
-                              <div style={{fontSize:"1.4rem",fontWeight:700,color:s.color,lineHeight:1}}>{s.val}</div>
-                              <div style={{fontSize:"0.72rem",color:"rgba(232,245,233,0.4)",marginTop:4}}>{s.label}</div>
-                            </div>
-                          ))}
+                    <div style={{flex:1,minHeight:0,overflowY:"auto",WebkitOverflowScrolling:"touch",padding:"12px 14px 20px"}}>
+                     <div style={{display:"flex",flexDirection:"column",gap:10}}>
+                      {/* At a glance */}
+                      <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:8}}>
+                              <div style={{background:"rgba(255,255,255,0.05)",borderRadius:"12px",padding:"11px 12px"}}>
+                                <div style={{fontSize:"1.5rem",fontWeight:700,color:"white",lineHeight:1}}>{startedThisYear}</div>
+                                <div style={{fontSize:"0.72rem",color:"rgba(232,245,233,0.45)",marginTop:4}}>Crops{stillGrowing>0&&<> · {stillGrowing} still growing</>}</div>
+                              </div>
+                              <div style={{background:"rgba(255,255,255,0.05)",borderRadius:"12px",padding:"11px 12px"}}>
+                                <div style={{fontSize:"1.5rem",fontWeight:700,color:madeItPct!==null&&madeItPct>=80?"rgba(134,239,172,0.95)":"white",lineHeight:1}}>{madeItPct===null?"–":madeItPct+"%"}</div>
+                                <div style={{fontSize:"0.72rem",color:"rgba(232,245,233,0.45)",marginTop:4}}>Made it</div>
+                              </div>
+                              <div style={{background:"rgba(255,255,255,0.05)",borderRadius:"12px",padding:"11px 12px"}}>
+                                <div style={{fontSize:"1.5rem",fontWeight:700,color:totalHarvestLogs>0?"rgba(134,239,172,0.9)":"white",lineHeight:1}}>{totalHarvestLogs}</div>
+                                <div style={{fontSize:"0.72rem",color:"rgba(232,245,233,0.45)",marginTop:4}}>Harvests logged</div>
+                              </div>
+                              <div style={{background:"rgba(255,255,255,0.05)",borderRadius:"12px",padding:"11px 12px"}}>
+                                <div style={{fontSize:"1.5rem",fontWeight:700,color:lostThisYear>0?"#f87171":"white",lineHeight:1}}>{lostThisYear}</div>
+                                <div style={{fontSize:"0.72rem",color:"rgba(232,245,233,0.45)",marginTop:4}}>Crops lost</div>
+                              </div>
+                      </div>
+                      <div style={{background:"rgba(255,255,255,0.04)",borderRadius:"12px",padding:"10px 6px 9px"}}>
+                        <div style={{display:"flex"}}>
+                                <div style={{flex:1,textAlign:"center"}}><div style={{fontSize:"1rem",fontWeight:700,color:"rgba(232,245,233,0.85)"}}>💧 {totalWaterings}</div><div style={{fontSize:"0.66rem",color:"rgba(232,245,233,0.4)",marginTop:2}}>Waterings</div></div>
+                                <div style={{flex:1,textAlign:"center"}}><div style={{fontSize:"1rem",fontWeight:700,color:"rgba(232,245,233,0.85)"}}>🌧 {totalRainDays}</div><div style={{fontSize:"0.66rem",color:"rgba(232,245,233,0.4)",marginTop:2}}>Rain days</div></div>
+                                <div style={{flex:1,textAlign:"center"}}><div style={{fontSize:"1rem",fontWeight:700,color:"rgba(232,245,233,0.85)"}}>🧪 {totalFeedings}</div><div style={{fontSize:"0.66rem",color:"rgba(232,245,233,0.4)",marginTop:2}}>Feedings</div></div>
                         </div>
-
-                        {/* View archived crops for this year */}
-                        {archivedThisYear.length>0&&(
-                          <button onClick={()=>setShowArchivedYear(summaryYear)} style={{display:"flex",alignItems:"center",justifyContent:"space-between",background:"rgba(255,255,255,0.05)",border:"1px solid rgba(255,255,255,0.08)",borderRadius:"12px",padding:"12px 14px",cursor:"pointer"}}>
-                            <div style={{display:"flex",alignItems:"center",gap:10}}>
-                              <span style={{fontSize:"1.1rem"}}>🗄</span>
-                              <span style={{fontSize:"0.88rem",fontWeight:600,color:"rgba(232,245,233,0.85)"}}>View archived crops</span>
-                            </div>
-                            <div style={{display:"flex",alignItems:"center",gap:6}}>
-                              <span style={{fontSize:"0.78rem",fontWeight:700,color:"rgba(134,239,172,0.7)",background:"rgba(34,197,94,0.12)",padding:"2px 9px",borderRadius:"10px"}}>{archivedThisYear.length}</span>
-                              <span style={{color:"rgba(255,255,255,0.25)",fontSize:"0.9rem"}}>›</span>
-                            </div>
-                          </button>
+                        {(peakWaterMonth!==null||topNutrients.length>0)&&(
+                          <div style={{fontSize:"0.7rem",color:"rgba(232,245,233,0.4)",textAlign:"center",marginTop:7,lineHeight:1.4}}>
+                            {peakWaterMonth!==null&&<>Busiest watering month: {MONTHS[peakWaterMonth]}</>}
+                            {peakWaterMonth!==null&&topNutrients.length>0&&" · "}
+                            {topNutrients.length>0&&<>Mostly {topNutrients.map(n=>n.name).join(" and ")}</>}
+                          </div>
                         )}
+                      </div>
 
-                        {/* Harvest breakdown */}
-                        {harvestRows.length>0&&(
-                          <div>
-                            <div style={{fontSize:"0.62rem",fontWeight:700,letterSpacing:"0.12em",textTransform:"uppercase",color:"rgba(134,239,172,0.5)",marginBottom:8}}>Harvest breakdown</div>
+                      {/* Detail sections: collapsed by default, tap to expand */}
+                        {(wentWell.length>0)&&(
+                          <div style={{background:"rgba(255,255,255,0.04)",border:"1px solid rgba(255,255,255,0.07)",borderRadius:"14px",overflow:"hidden"}}>
+                            <button onClick={()=>toggleSummarySection("well")} style={{width:"100%",display:"flex",alignItems:"center",justifyContent:"space-between",padding:"13px 14px",background:"none",border:"none",cursor:"pointer",textAlign:"left"}}>
+                              <span style={{fontSize:"0.9rem",fontWeight:600,color:"rgba(232,245,233,0.88)"}}>What went well</span>
+                              <span style={{display:"flex",alignItems:"center",gap:8}}>
+                                {(wentWell.length)>0&&<span style={{fontSize:"0.75rem",fontWeight:700,color:"rgba(134,239,172,0.75)",background:"rgba(34,197,94,0.12)",padding:"2px 9px",borderRadius:"10px"}}>{wentWell.length}</span>}
+                                <span style={{color:"rgba(255,255,255,0.35)",fontSize:"0.8rem",display:"inline-block",transform:summaryOpen["well"]?"rotate(90deg)":"none",transition:"transform 0.15s"}}>›</span>
+                              </span>
+                            </button>
+                            {summaryOpen["well"]&&(
+                              <div style={{padding:"0 12px 12px"}}>
+                            <div style={{display:"flex",flexDirection:"column",gap:6}}>
+                              {wentWell.map((r,i)=>(
+                                <div key={i} style={{display:"flex",gap:10,padding:"9px 12px",background:"rgba(255,255,255,0.04)",borderRadius:"10px",borderLeft:"3px solid rgba(134,239,172,0.55)"}}>
+                                  <div style={{fontSize:"1rem",flexShrink:0,lineHeight:1.3}}>{cropEmoji(r.c)}</div>
+                                  <div style={{flex:1,minWidth:0}}>
+                                    <div style={{fontSize:"0.84rem",fontWeight:600,color:"rgba(232,245,233,0.88)"}}>{r.label}{r.n>1&&<span style={{fontWeight:500,color:"rgba(232,245,233,0.4)"}}> ×{r.n}</span>}</div>
+                                    {r.text&&<div style={{fontSize:"0.78rem",color:"rgba(232,245,233,0.55)",fontStyle:"italic",marginTop:2,lineHeight:1.4}}>"{r.text}"</div>}
+                                    {null}
+                                  </div>
+                                </div>
+                              ))}
+                            </div>
+
+                              </div>
+                            )}
+                          </div>
+                        )}
+                        {(lessons.length>0)&&(
+                          <div style={{background:"rgba(255,255,255,0.04)",border:"1px solid rgba(255,255,255,0.07)",borderRadius:"14px",overflow:"hidden"}}>
+                            <button onClick={()=>toggleSummarySection("lessons")} style={{width:"100%",display:"flex",alignItems:"center",justifyContent:"space-between",padding:"13px 14px",background:"none",border:"none",cursor:"pointer",textAlign:"left"}}>
+                              <span style={{fontSize:"0.9rem",fontWeight:600,color:"rgba(232,245,233,0.88)"}}>Notes for next season</span>
+                              <span style={{display:"flex",alignItems:"center",gap:8}}>
+                                {(lessons.length)>0&&<span style={{fontSize:"0.75rem",fontWeight:700,color:"rgba(134,239,172,0.75)",background:"rgba(34,197,94,0.12)",padding:"2px 9px",borderRadius:"10px"}}>{lessons.length}</span>}
+                                <span style={{color:"rgba(255,255,255,0.35)",fontSize:"0.8rem",display:"inline-block",transform:summaryOpen["lessons"]?"rotate(90deg)":"none",transition:"transform 0.15s"}}>›</span>
+                              </span>
+                            </button>
+                            {summaryOpen["lessons"]&&(
+                              <div style={{padding:"0 12px 12px"}}>
+                            <div style={{display:"flex",flexDirection:"column",gap:6}}>
+                              {lessons.map((r,i)=>(
+                                <div key={i} style={{display:"flex",gap:10,padding:"9px 12px",background:"rgba(255,255,255,0.04)",borderRadius:"10px",borderLeft:"3px solid #fbbf24"}}>
+                                  <div style={{fontSize:"1rem",flexShrink:0,lineHeight:1.3}}>{cropEmoji(r.c)}</div>
+                                  <div style={{flex:1,minWidth:0}}>
+                                    <div style={{fontSize:"0.84rem",fontWeight:600,color:"rgba(232,245,233,0.88)"}}>{r.label}{r.n>1&&<span style={{fontWeight:500,color:"rgba(232,245,233,0.4)"}}> ×{r.n}</span>}</div>
+                                    {r.text&&<div style={{fontSize:"0.78rem",color:"rgba(232,245,233,0.55)",fontStyle:"italic",marginTop:2,lineHeight:1.4}}>"{r.text}"</div>}
+                                    {null}
+                                  </div>
+                                </div>
+                              ))}
+                            </div>
+
+                              </div>
+                            )}
+                          </div>
+                        )}
+                        {(lostRows.length>0)&&(
+                          <div style={{background:"rgba(255,255,255,0.04)",border:"1px solid rgba(255,255,255,0.07)",borderRadius:"14px",overflow:"hidden"}}>
+                            <button onClick={()=>toggleSummarySection("lost")} style={{width:"100%",display:"flex",alignItems:"center",justifyContent:"space-between",padding:"13px 14px",background:"none",border:"none",cursor:"pointer",textAlign:"left"}}>
+                              <span style={{fontSize:"0.9rem",fontWeight:600,color:"rgba(232,245,233,0.88)"}}>Lost this year</span>
+                              <span style={{display:"flex",alignItems:"center",gap:8}}>
+                                {(lostRows.length)>0&&<span style={{fontSize:"0.75rem",fontWeight:700,color:"rgba(134,239,172,0.75)",background:"rgba(34,197,94,0.12)",padding:"2px 9px",borderRadius:"10px"}}>{lostRows.length}</span>}
+                                <span style={{color:"rgba(255,255,255,0.35)",fontSize:"0.8rem",display:"inline-block",transform:summaryOpen["lost"]?"rotate(90deg)":"none",transition:"transform 0.15s"}}>›</span>
+                              </span>
+                            </button>
+                            {summaryOpen["lost"]&&(
+                              <div style={{padding:"0 12px 12px"}}>
+                            <div style={{display:"flex",flexDirection:"column",gap:6}}>
+                              {lostRows.map((r,i)=>(
+                                <div key={i} style={{display:"flex",gap:10,padding:"9px 12px",background:"rgba(255,255,255,0.04)",borderRadius:"10px",borderLeft:"3px solid #f87171"}}>
+                                  <div style={{fontSize:"1rem",flexShrink:0,lineHeight:1.3}}>{cropEmoji(r.c)}</div>
+                                  <div style={{flex:1,minWidth:0}}>
+                                    <div style={{fontSize:"0.84rem",fontWeight:600,color:"rgba(232,245,233,0.88)"}}>{r.label}{r.n>1&&<span style={{fontWeight:500,color:"rgba(232,245,233,0.4)"}}> ×{r.n}</span>}</div>
+                                    {r.text&&<div style={{fontSize:"0.78rem",color:"rgba(232,245,233,0.55)",fontStyle:"italic",marginTop:2,lineHeight:1.4}}>"{r.text}"</div>}
+                                    {r.sub&&<div style={{fontSize:"0.7rem",color:"rgba(232,245,233,0.3)",marginTop:2}}>{r.sub}</div>}
+                                  </div>
+                                </div>
+                              ))}
+                            </div>
+
+                              </div>
+                            )}
+                          </div>
+                        )}
+                        {(harvestRows.length>0||finishedNoHarvest>0)&&(
+                          <div style={{background:"rgba(255,255,255,0.04)",border:"1px solid rgba(255,255,255,0.07)",borderRadius:"14px",overflow:"hidden"}}>
+                            <button onClick={()=>toggleSummarySection("harvest")} style={{width:"100%",display:"flex",alignItems:"center",justifyContent:"space-between",padding:"13px 14px",background:"none",border:"none",cursor:"pointer",textAlign:"left"}}>
+                              <span style={{fontSize:"0.9rem",fontWeight:600,color:"rgba(232,245,233,0.88)"}}>Harvest breakdown</span>
+                              <span style={{display:"flex",alignItems:"center",gap:8}}>
+                                {(harvestRows.length)>0&&<span style={{fontSize:"0.75rem",fontWeight:700,color:"rgba(134,239,172,0.75)",background:"rgba(34,197,94,0.12)",padding:"2px 9px",borderRadius:"10px"}}>{harvestRows.length}</span>}
+                                <span style={{color:"rgba(255,255,255,0.35)",fontSize:"0.8rem",display:"inline-block",transform:summaryOpen["harvest"]?"rotate(90deg)":"none",transition:"transform 0.15s"}}>›</span>
+                              </span>
+                            </button>
+                            {summaryOpen["harvest"]&&(
+                              <div style={{padding:"0 12px 12px"}}>
                             <div style={{display:"flex",flexDirection:"column",gap:7}}>
                               {harvestRows.map((r,i)=>(
                                 <div key={i} style={{background:"rgba(255,255,255,0.05)",borderRadius:"12px",padding:"11px 13px",display:"flex",alignItems:"center",gap:11}}>
@@ -5895,15 +6021,24 @@ function App() {
                                 </div>
                               ))}
                             </div>
+                                {finishedNoHarvest>0&&<div style={{fontSize:"0.72rem",color:"rgba(232,245,233,0.35)",marginTop:8,lineHeight:1.4}}>{finishedNoHarvest} of {finishedThisYear.length} crops finished this year have no harvests logged.</div>}
+                              </div>
+                            )}
                           </div>
                         )}
-
-                        {/* Crops started this year */}
-                        {startedThisYear>0&&(
-                          <div>
-                            <div style={{fontSize:"0.62rem",fontWeight:700,letterSpacing:"0.12em",textTransform:"uppercase",color:"rgba(134,239,172,0.5)",marginBottom:8}}>Crops started</div>
+                        {(startedThisYear>0)&&(
+                          <div style={{background:"rgba(255,255,255,0.04)",border:"1px solid rgba(255,255,255,0.07)",borderRadius:"14px",overflow:"hidden"}}>
+                            <button onClick={()=>toggleSummarySection("started")} style={{width:"100%",display:"flex",alignItems:"center",justifyContent:"space-between",padding:"13px 14px",background:"none",border:"none",cursor:"pointer",textAlign:"left"}}>
+                              <span style={{fontSize:"0.9rem",fontWeight:600,color:"rgba(232,245,233,0.88)"}}>Crops this season</span>
+                              <span style={{display:"flex",alignItems:"center",gap:8}}>
+                                {(startedThisYear)>0&&<span style={{fontSize:"0.75rem",fontWeight:700,color:"rgba(134,239,172,0.75)",background:"rgba(34,197,94,0.12)",padding:"2px 9px",borderRadius:"10px"}}>{startedThisYear}</span>}
+                                <span style={{color:"rgba(255,255,255,0.35)",fontSize:"0.8rem",display:"inline-block",transform:summaryOpen["started"]?"rotate(90deg)":"none",transition:"transform 0.15s"}}>›</span>
+                              </span>
+                            </button>
+                            {summaryOpen["started"]&&(
+                              <div style={{padding:"0 12px 12px"}}>
                             <div style={{display:"flex",flexDirection:"column",gap:6}}>
-                              {crops.filter(c=>c.seedDate&&inYear(c.seedDate)).sort((a,b)=>(a.seedDate||"").localeCompare(b.seedDate||"")).map((c,i)=>{
+                              {grownList.map((c,i)=>{
                                 const acc=cropAccent(c);
                                 return(
                                   <div key={i} style={{display:"flex",alignItems:"center",gap:10,padding:"8px 12px",background:"rgba(255,255,255,0.04)",borderRadius:"10px"}}>
@@ -5917,10 +6052,25 @@ function App() {
                                 );
                               })}
                             </div>
+
+                              </div>
+                            )}
                           </div>
                         )}
 
-                      </div>
+                        {archivedThisYear.length>0&&(
+                          <button onClick={()=>setShowArchivedYear(summaryYear)} style={{display:"flex",alignItems:"center",justifyContent:"space-between",background:"rgba(255,255,255,0.05)",border:"1px solid rgba(255,255,255,0.08)",borderRadius:"12px",padding:"12px 14px",cursor:"pointer"}}>
+                            <div style={{display:"flex",alignItems:"center",gap:10}}>
+                              <span style={{fontSize:"1.1rem"}}>🗄</span>
+                              <span style={{fontSize:"0.88rem",fontWeight:600,color:"rgba(232,245,233,0.85)"}}>View archived crops</span>
+                            </div>
+                            <div style={{display:"flex",alignItems:"center",gap:6}}>
+                              <span style={{fontSize:"0.78rem",fontWeight:700,color:"rgba(134,239,172,0.7)",background:"rgba(34,197,94,0.12)",padding:"2px 9px",borderRadius:"10px"}}>{archivedThisYear.length}</span>
+                              <span style={{color:"rgba(255,255,255,0.25)",fontSize:"0.9rem"}}>›</span>
+                            </div>
+                          </button>
+                        )}
+                     </div>
                     </div>
                   </div>
                 )}
@@ -5929,6 +6079,7 @@ function App() {
           })()}
 
         </div>
+      </div>
       </div>
 
       <div data-nav="true" style={{flexShrink:0,background:C.bg,borderTop:"1px solid rgba(255,255,255,0.07)",paddingBottom:"max(var(--sab, env(safe-area-inset-bottom, 0px)), 8px)",paddingTop:"10px",display:"flex",alignItems:"center",justifyContent:"space-around",zIndex:200,touchAction:"none",userSelect:"none",overscrollBehavior:"none"}}>
@@ -6154,13 +6305,8 @@ function App() {
           a.click();
           URL.revokeObjectURL(url);
         }}
-        onImport={async(data)=>{
-          if(!window.confirm(`Restore backup with ${data.crops?.length||0} crops?\n\nThis will REPLACE all current crops, locations, and todos. This cannot be undone.`)) return;
-          if(!gardenId){alert("No active garden found.");return;}
-          runV1Import(data,gardenId,user.id);
-        }}
-        onImportV1={async(data)=>{
-          if(!window.confirm(`Import ${data.crops?.length||0} crops from V1 backup?\n\nThis will REPLACE all current crops, locations, and todos. This cannot be undone.`)) return;
+        onImport={async(data,opts={})=>{
+          if(!opts.alreadyConfirmed&&!window.confirm(`Restore backup with ${data.crops?.length||0} crops?\n\nThis will REPLACE all current crops, locations, and todos. If you change your mind, use Undo Last Import in Settings on this device.`)) return;
           if(!gardenId){alert("No active garden found.");return;}
           runV1Import(data,gardenId,user.id);
         }}/>
